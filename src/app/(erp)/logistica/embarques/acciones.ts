@@ -21,6 +21,7 @@ import { revalidatePath } from 'next/cache';
 import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servidor';
 import { mensajeNoPuede, mensajeDeBase } from '@/lib/permisosLogistica';
 import { normalizarNumeroPacking, problemaNumeroPacking, semanaIso } from '@/lib/numeroPacking';
+import { packingVariosAlmacenes } from '../packing/acciones';
 
 export type Resultado =
   | { ok: true; id: number; numero: string; mensaje: string }
@@ -727,6 +728,8 @@ export async function cancelarEmbarque(id: number, motivo: string): Promise<Resu
 
 /** Lo que se puede cambiar de un embarque ya programado. */
 export type DatosEdicionEmbarque = {
+  /** Desde dónde sale el contenedor (Dany, 28/11). Sin el campo, no se toca. */
+  almacen_id?: number;
   fecha_programada: string;
   destino_id: number | null;
   booking: string | null;
@@ -746,8 +749,13 @@ export type DatosEdicionEmbarque = {
 /**
  * EDITAR: fecha, destino, booking, naviera, transporte, observaciones y los
  * datos de programación (semana, zarpe, operador logístico, N.º de packing).
- * No la bodega ni el tipo: los contenedores ya se arman en esa bodega y para
- * ese tipo, y cambiarlos sería otro embarque.
+ * No el tipo: cambiarlo sería otro embarque.
+ *
+ * EL ALMACÉN DE SALIDA SÍ (Dany, 28/11): llega puesto donde Comercial apartó
+ * la mercadería, y el contenedor puede cargarse en otra cámara. Mientras la
+ * base no sepa de qué almacén sale cada pallet (095), no se cambia si ya hay
+ * pallets cargados: el despacho los descontaría de la bodega nueva, donde no
+ * están.
  *
  * YA DESPACHADO: la salida quedó como salió (fecha, destino, transporte),
  * pero la PROGRAMACIÓN se sigue corrigiendo. La nave puede zarpar más tarde
@@ -762,7 +770,7 @@ export async function editarEmbarque(id: number, d: DatosEdicionEmbarque): Promi
   const supabase = await crearClienteServidor();
   const { data: e } = await supabase
     .from('embarques')
-    .select('numero, estado, tipo_despacho, fecha_programada, destino_id, booking, naviera, transportista_id, vehiculo_id, conductor_id, observaciones, semana_despacho, fecha_zarpe, fecha_entrega, operador_logistico, numero_packing')
+    .select('numero, estado, tipo_despacho, almacen_id, fecha_programada, destino_id, booking, naviera, transportista_id, vehiculo_id, conductor_id, observaciones, semana_despacho, fecha_zarpe, fecha_entrega, operador_logistico, numero_packing')
     .eq('id', id).maybeSingle();
   if (!e) return { ok: false, mensaje: 'Ese embarque ya no existe.' };
   if (e.estado === 'cancelado') return { ok: false, mensaje: `El embarque ${e.numero} está cancelado: ya no se edita.` };
@@ -830,7 +838,38 @@ export async function editarEmbarque(id: number, d: DatosEdicionEmbarque): Promi
     if (!pl.ok) return pl;
   }
 
+  /* ---- El almacén de salida ---- */
+  const almacenAntes = Number(e.almacen_id);
+  const almacenNuevo = !despachado && d.almacen_id ? Number(d.almacen_id) : almacenAntes;
+  const nombresAlmacen = new Map<number, string>();
+  if (almacenNuevo !== almacenAntes) {
+    const { data: alms } = await supabase.from('almacenes').select('id, nombre, activo').in('id', [almacenAntes, almacenNuevo]);
+    for (const a of alms ?? []) nombresAlmacen.set(Number(a.id), String(a.nombre));
+    if (!alms?.some((a) => Number(a.id) === almacenNuevo && a.activo)) {
+      return { ok: false, mensaje: 'Ese almacén no existe o está desactivado.', campo: 'almacen_id' };
+    }
+    if (!(await packingVariosAlmacenes())) {
+      const { data: cargados } = await supabase
+        .from('packing_lineas').select('packing_lists!inner(codigo, embarque_id, estado)')
+        .eq('packing_lists.embarque_id', id).in('packing_lists.estado', ['abierto', 'en_carga']);
+      const pls = [...new Set((cargados ?? []).map((c) => {
+        const pl = Array.isArray(c.packing_lists) ? c.packing_lists[0] : c.packing_lists;
+        return String(pl?.codigo ?? '');
+      }))].filter(Boolean);
+      if (pls.length) {
+        return {
+          ok: false,
+          campo: 'almacen_id',
+          mensaje: `El packing ${pls.join(', ')} ya tiene pallets cargados desde ${nombresAlmacen.get(almacenAntes) ?? 'la bodega actual'}. ` +
+            'Quítelos antes de cambiar el almacén de salida: el despacho los buscaría en el almacén nuevo.',
+        };
+      }
+    }
+  }
+  const nombreAlmacen = (v: unknown) => (v == null ? null : nombresAlmacen.get(Number(v)) ?? String(v));
+
   const nuevo = {
+    almacen_id: almacenNuevo,
     ...salida,
     semana_despacho: prog.semana_despacho,
     fecha_zarpe: prog.fecha_zarpe,
@@ -843,6 +882,7 @@ export async function editarEmbarque(id: number, d: DatosEdicionEmbarque): Promi
   const cambios: string[] = [];
   const antes: Record<string, unknown> = { ...(e as Record<string, unknown>), numero_packing: plActual };
   const etiquetas: Record<keyof typeof nuevo, string> = {
+    almacen_id: 'almacén de salida',
     fecha_programada: 'fecha de despacho', destino_id: 'destino', booking: 'booking', naviera: 'naviera',
     transportista_id: 'transportista', vehiculo_id: 'vehículo', conductor_id: 'conductor', observaciones: 'observaciones',
     semana_despacho: 'semana de despacho', fecha_zarpe: 'fecha de zarpe', fecha_entrega: 'fecha de entrega',
@@ -857,6 +897,7 @@ export async function editarEmbarque(id: number, d: DatosEdicionEmbarque): Promi
     if (k === 'semana_despacho' && b === null) continue;
     //  Ni la que el formulario rellenó con la de la fecha cuando no había ninguna escrita.
     if (k === 'semana_despacho' && a === null && Number(b) === semanaIso(nuevo.fecha_programada)) continue;
+    if (k === 'almacen_id') { cambios.push(`${etiquetas[k]}: ${nombreAlmacen(a) ?? '—'} → ${nombreAlmacen(b) ?? '—'}`); continue; }
     cambios.push(conValor.includes(k) ? `${etiquetas[k]}: ${a ?? '—'} → ${b ?? '—'}` : etiquetas[k]);
   }
   if (!cambios.length) return { ok: true, id, numero: String(e.numero), mensaje: 'No había nada que cambiar.' };

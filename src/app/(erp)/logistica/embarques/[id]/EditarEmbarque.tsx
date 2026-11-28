@@ -16,8 +16,10 @@
  *  zarpar más tarde, el PL puede tener que alinearse con la numeración real—;
  *  en ese caso el resto del formulario se apaga y lo dice.
  *
- *  No se cambian la bodega ni el tipo: los contenedores ya se arman ahí y para
- *  ese tipo. Un embarque cancelado ya no se edita: el botón se apaga y lo dice.
+ *  El almacén de salida SÍ se cambia (Dany, 28/11): llega puesto donde
+ *  Comercial apartó la mercadería, pero el contenedor puede cargarse en otra
+ *  cámara. El tipo no se cambia. Un embarque cancelado ya no se edita: el
+ *  botón se apaga y lo dice.
  * ============================================================================
  */
 import { useState, useTransition } from 'react';
@@ -34,6 +36,7 @@ export function EditarEmbarque({
   transportistas,
   vehiculos,
   conductores,
+  almacenes = [],
   noPuede,
   soloProgramacion = false,
   sugerenciasOperador = [],
@@ -45,6 +48,8 @@ export function EditarEmbarque({
   transportistas: { id: number; nombre: string }[];
   vehiculos: { id: number; placa: string; soat: string | null; revision: string | null }[];
   conductores: { id: number; nombre: string }[];
+  /** Para cambiar desde dónde sale el contenedor. */
+  almacenes?: { id: number; nombre: string }[];
   /** Si no se puede editar, por qué. */
   noPuede: string | null;
   /** Ya despachado: solo semana, zarpe, operador y N.º de packing. */
@@ -95,7 +100,7 @@ export function EditarEmbarque({
                 disabled={!!noPuede}
                 title={noPuede ?? (soloProgramacion
                   ? 'Ya despachado: puede corregir la semana, el zarpe, el operador logístico y el N.º de packing'
-                  : 'Cambiar fecha, destino, booking, naviera, transporte, zarpe, operador o N.º de packing')}
+                  : 'Cambiar almacén de salida, fecha, destino, booking, naviera, transporte, zarpe, operador o N.º de packing')}
                 onClick={() => {
                   setD({ ...datos, semana_despacho: datos.semana_despacho ?? semanaIso(datos.fecha_programada) });
                   setSemanaTocada(datos.semana_despacho != null && datos.semana_despacho !== semanaIso(datos.fecha_programada));
@@ -118,6 +123,16 @@ export function EditarEmbarque({
         </p>
       )}
       <div className="form-rejilla" style={{ padding: '0 1rem' }}>
+        {almacenes.length > 0 && (
+          <label className="form-campo">
+            <span>Almacén de salida <b className="req">*</b></span>
+            <select className="campo" name="almacen_id" value={d.almacen_id ?? ''} data-error={error('almacen_id')} disabled={bloqueado}
+                    onChange={(e) => poner('almacen_id', Number(e.target.value))}>
+              {almacenes.map((a) => <option key={a.id} value={a.id}>{a.nombre}</option>)}
+            </select>
+            <small>Dónde se carga el contenedor. Llega puesto donde Comercial apartó la mercadería; cámbielo si sale de otra cámara.</small>
+          </label>
+        )}
         <label className="form-campo">
           <span>Fecha de despacho <b className="req">*</b></span>
           <input type="date" className="campo" name="fecha_programada" value={d.fecha_programada} data-error={error('fecha_programada')}

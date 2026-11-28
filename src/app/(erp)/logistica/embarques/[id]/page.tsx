@@ -205,6 +205,7 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
           supabase.from('transportistas').select('id, razon_social').eq('activo', true).order('razon_social'),
           supabase.from('vehiculos').select('id, placa, soat_vence, revision_vence').eq('activo', true).order('placa'),
           supabase.from('conductores').select('id, nombre').eq('activo', true).order('nombre'),
+          supabase.from('almacenes').select('id, nombre').eq('activo', true).order('orden').order('nombre'),
         ])
       : Promise.resolve(null),
     //  Documentos y comentarios del embarque («Observaciones ERP 4», 08 y 09).
@@ -288,7 +289,7 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
   };
   const cerradoPara = estado === 'despachado' ? 'El embarque ya se despachó.'
     : estado === 'cancelado' ? 'El embarque está cancelado.' : null;
-  const [destinosCat, transportistasCat, vehiculosCat, conductoresCat] = catalogos ?? [];
+  const [destinosCat, transportistasCat, vehiculosCat, conductoresCat, almacenesCat] = catalogos ?? [];
 
   const totalTm = pedidos.reduce(
     (s, p) => s + ((p.pedido_lineas ?? []) as { cantidad_tm: number }[]).reduce((x, l) => x + Number(l.cantidad_tm ?? 0), 0),
@@ -425,6 +426,7 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
               sugerenciasOperador={sugerenciasOperador}
               datos={{
                 fecha_programada: String(e.fecha_programada ?? ''),
+                almacen_id: Number(e.almacen_id),
                 destino_id: (e.destino_id as number) ?? null,
                 booking: (e.booking as string) ?? null,
                 naviera: (e.naviera as string) ?? null,
@@ -445,6 +447,7 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
                 soat: (v.soat_vence as string) ?? null, revision: (v.revision_vence as string) ?? null,
               }))}
               conductores={(conductoresCat?.data ?? []).map((c) => ({ id: Number(c.id), nombre: String(c.nombre) }))}
+              almacenes={(almacenesCat?.data ?? []).map((a) => ({ id: Number(a.id), nombre: String(a.nombre) }))}
             />
           )}
         </Panel>
