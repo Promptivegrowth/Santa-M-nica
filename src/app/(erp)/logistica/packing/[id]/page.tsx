@@ -34,6 +34,7 @@ import { tm, num, fecha, etiquetaEstado } from '@/lib/formato';
 import { BotonDespachar } from './Despachar';
 import { PlanoEditable } from './PlanoEditable';
 import { CargarLotes } from './CargarLotes';
+import { packingVariosAlmacenes } from '../acciones';
 import { EditarDatosPacking } from './EditarDatos';
 import { CambiarNumeroPacking } from './CambiarNumeroPacking';
 import { PUEDEN_PACKING, rolPuede } from '@/lib/permisosLogistica';
@@ -149,10 +150,21 @@ async function CuerpoPlano({ packingId, pk, puedeDespachar }: {
   const supabase = await crearClienteServidor();
   const usuarioPk = await obtenerUsuarioActual();
 
+  /* De qué almacén sale cada pallet, si la base ya lo guarda (095); si no,
+     todos salen de la bodega del embarque. */
+  const almacenDeLote = new Map<number, string>();
+  if (await packingVariosAlmacenes()) {
+    const { data: dondes } = await supabase
+      .from('packing_lineas').select('lote_id, almacenes(nombre)').eq('packing_list_id', packingId);
+    for (const d of dondes ?? []) {
+      const a = Array.isArray(d.almacenes) ? d.almacenes[0] : d.almacenes;
+      almacenDeLote.set(Number(d.lote_id), String(a?.nombre ?? ''));
+    }
+  }
   const [{ data: lineas }, { data: celdas }, { data: supervisores }] = await Promise.all([
     supabase
       .from('packing_lineas')
-      .select('lote_id, bultos, peso_neto_kg, almacenes(nombre), bultos_cargados, kg_cargados, motivo_diferencia, detalle_diferencia, lotes(codigo_pallet, codigo_lote, fecha_produccion, sku_presentaciones(skus(codigo, corte, especies(nombre), formatos(nombre)), presentaciones(descripcion, peso_bulto_kg)))')
+      .select('lote_id, bultos, peso_neto_kg, bultos_cargados, kg_cargados, motivo_diferencia, detalle_diferencia, lotes(codigo_pallet, codigo_lote, fecha_produccion, sku_presentaciones(skus(codigo, corte, especies(nombre), formatos(nombre)), presentaciones(descripcion, peso_bulto_kg)))')
       .eq('packing_list_id', packingId),
     supabase
       .from('plano_estiba')
@@ -190,7 +202,7 @@ async function CuerpoPlano({ packingId, pk, puedeDespachar }: {
       presentacion: (pres?.descripcion as string) ?? '',
       pesoBulto: Number(pres?.peso_bulto_kg ?? 0),
       /* De qué almacén sale (095): un contenedor puede llevar de varios. */
-      almacen: String((Array.isArray(l.almacenes) ? l.almacenes[0] : l.almacenes)?.nombre ?? ''),
+      almacen: almacenDeLote.get(Number(l.lote_id)) ?? '',
       bultos: Number(l.bultos ?? 0),
       peso: Number(l.peso_neto_kg ?? 0),
       /* Lo cargado: igual a lo de arriba salvo que al despachar saliera otra cosa (075). */

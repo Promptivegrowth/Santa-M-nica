@@ -246,7 +246,8 @@ export function CargarLotes({
 
   const marcadosLista = libresTodos.filter((l) => marcados.has(claveDe(l)));
   const kgMarcados = marcadosLista.reduce((s, l) => s + l.kg_disponibles, 0);
-  const todosVistosMarcados = libresVistos.length > 0 && libresVistos.every((l) => marcados.has(claveDe(l)));
+  const vistosCargables = libresVistos.filter((l) => !!datos && (datos.variosAlmacenes || l.almacen_id === datos.almacenEmbarque));
+  const todosVistosMarcados = vistosCargables.length > 0 && vistosCargables.every((l) => marcados.has(claveDe(l)));
 
   function marcar(l: LoteCargable) {
     setMarcados((m) => {
@@ -259,7 +260,7 @@ export function CargarLotes({
   function marcarVistos() {
     setMarcados((m) => {
       const n = new Set(m);
-      for (const l of libresVistos) { if (todosVistosMarcados) n.delete(claveDe(l)); else n.add(claveDe(l)); }
+      for (const l of vistosCargables) { if (todosVistosMarcados) n.delete(claveDe(l)); else n.add(claveDe(l)); }
       return n;
     });
   }
@@ -274,6 +275,8 @@ export function CargarLotes({
   /** Dónde está, como lo dice Dany: «Santa Mónica · Cámara 02», «Freeko». */
   const donde = (l: LoteCargable) => (l.camara ? `${l.operador} · ${l.camara}` : l.operador);
   const deOtraBodega = (l: LoteCargable) => !!datos && l.almacen_id !== datos.almacenEmbarque;
+  /* Sin la 095 en la base, lo de otra bodega se ve pero pide traslado antes. */
+  const cargable = (l: LoteCargable) => !!datos && (datos.variosAlmacenes || !deOtraBodega(l));
 
   const totalBultos = cargados.reduce((s, l) => s + l.bultos, 0);
   const totalKg = cargados.reduce((s, l) => s + l.peso, 0);
@@ -425,6 +428,14 @@ export function CargarLotes({
             )}
           </div>
 
+          {datos && !datos.variosAlmacenes && (
+            <p className="cargar-pista" data-bloque="aviso-otra-bodega">
+              Se ve el stock de todos los almacenes. Los pallets que están en <b>otra bodega</b> que la del
+              embarque se cargan después de trasladarlos (Almacenes › Traslados); los de la bodega del
+              embarque se cargan directo.
+            </p>
+          )}
+
           {/*
             Dos grupos, y el orden no es estético: lo apartado para los pedidos
             de este embarque es lo que hay que cargar —alguien ya decidió que
@@ -440,9 +451,9 @@ export function CargarLotes({
                 </div>
                 {apartados.length > 1 && (
                   <button type="button" className="btn btn-primario btn-chico"
-                          onClick={() => agregarVarios(apartados)} disabled={guardando}>
+                          onClick={() => agregarVarios(apartados.filter(cargable))} disabled={guardando || !apartados.some(cargable)}>
                     <Icono nombre="packing" tamano={14} />
-                    {guardando ? 'Cargando…' : `Cargar los ${apartados.length}`}
+                    {guardando ? 'Cargando…' : `Cargar los ${apartados.filter(cargable).length}`}
                   </button>
                 )}
               </div>
@@ -460,14 +471,19 @@ export function CargarLotes({
                       <tr key={claveDe(l)} data-elegido={elegido && claveDe(elegido) === claveDe(l) ? 'si' : 'no'}>
                         <td className="mono">{l.codigo_pallet}</td>
                         <td style={{ fontSize: '.76rem' }}>{l.producto}</td>
-                        <td style={{ fontSize: '.74rem' }}>{donde(l)}</td>
+                        <td style={{ fontSize: '.74rem' }}>
+                          {donde(l)}
+                          {deOtraBodega(l) && <span className="cargar-otra" title="No es la bodega del embarque">otra bodega</span>}
+                        </td>
                         <td style={{ fontSize: '.72rem', color: 'var(--acento)' }}>{l.reservado_para}</td>
                         <td className="num mono">{cifra(l.kg_disponibles)} kg</td>
                         <td className="num mono">{cifra(l.bultos_disponibles)}</td>
                         <td>
-                          <button type="button" className="btn btn-sutil btn-chico" onClick={() => elegir(l)}>
-                            {elegido && claveDe(elegido) === claveDe(l) ? 'Elegido' : 'Elegir'}
-                          </button>
+                          {cargable(l) ? (
+                            <button type="button" className="btn btn-sutil btn-chico" onClick={() => elegir(l)}>
+                              {elegido && claveDe(elegido) === claveDe(l) ? 'Elegido' : 'Elegir'}
+                            </button>
+                          ) : <span className="cargar-otra">Trasládelo primero</span>}
                         </td>
                       </tr>
                     ))}
@@ -523,7 +539,7 @@ export function CargarLotes({
                       <tr key={k} data-elegido={(elegido && claveDe(elegido) === k) || marcados.has(k) ? 'si' : 'no'}>
                         <td>
                           <input type="checkbox" aria-label={`Marcar ${l.codigo_pallet}`}
-                                 checked={marcados.has(k)} onChange={() => marcar(l)} />
+                                 checked={marcados.has(k)} onChange={() => marcar(l)} disabled={!cargable(l)} />
                         </td>
                         <td className="mono">{l.codigo_pallet}</td>
                         <td style={{ fontSize: '.76rem' }}>{l.producto}</td>
@@ -537,9 +553,16 @@ export function CargarLotes({
                         <td className="num mono">{cifra(l.kg_disponibles)} kg</td>
                         <td className="num mono">{cifra(l.bultos_disponibles)}</td>
                         <td>
-                          <button type="button" className="btn btn-sutil btn-chico" onClick={() => elegir(l)}>
-                            {elegido && claveDe(elegido) === k ? 'Elegido' : 'Elegir'}
-                          </button>
+                          {cargable(l) ? (
+                            <button type="button" className="btn btn-sutil btn-chico" onClick={() => elegir(l)}>
+                              {elegido && claveDe(elegido) === k ? 'Elegido' : 'Elegir'}
+                            </button>
+                          ) : (
+                            <span className="cargar-pista" style={{ padding: 0, fontSize: '.7rem' }}
+                                  title="El despacho sale de la bodega del embarque: traslade el pallet antes de cargarlo.">
+                              Trasládelo primero
+                            </span>
+                          )}
                         </td>
                       </tr>
                     );

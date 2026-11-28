@@ -57,6 +57,20 @@ async function autorizar() {
   return { usuario };
 }
 
+/**
+ * ¿La base ya sabe de qué almacén sale cada pallet cargado (095)?
+ *
+ * Mientras no, un pallet solo se carga desde la bodega del embarque —el
+ * despacho lo descuenta de ahí— y los de otras bodegas se ven en la lista
+ * pero piden traslado antes. Apenas se aplique la 095 se cargan de cualquier
+ * almacén, sin volver a publicar la aplicación.
+ */
+export async function packingVariosAlmacenes(): Promise<boolean> {
+  const supabase = await crearClienteServidor();
+  const { error } = await supabase.from('packing_lineas').select('almacen_id').limit(1);
+  return !error;
+}
+
 /** Un packing cerrado ya se despachó: su plano es historia, no borrador. */
 async function comprobarAbierto(packingId: number) {
   const supabase = await crearClienteServidor();
@@ -288,13 +302,15 @@ export type Cargables = {
   familiasDelEmbarque: string[];
   /** La bodega del embarque, para avisar cuando un pallet sale de otra. */
   almacenEmbarque: number;
+  /** Con la 095, se carga de cualquier almacén; sin ella, solo de la bodega del embarque. */
+  variosAlmacenes: boolean;
 };
 
 type InfoProducto = { texto: string; kgBulto: number; familia: string };
 
 export async function lotesCargables(packingId: number): Promise<Cargables> {
   const supabase = await crearClienteServidor();
-  const vacio: Cargables = { lotes: [], familiasDelEmbarque: [], almacenEmbarque: 0 };
+  const vacio: Cargables = { lotes: [], familiasDelEmbarque: [], almacenEmbarque: 0, variosAlmacenes: false };
 
   const { data: pk } = await supabase
     .from('packing_lists').select('embarque_id, embarques(almacen_id)').eq('id', packingId).maybeSingle();
@@ -304,10 +320,13 @@ export async function lotesCargables(packingId: number): Promise<Cargables> {
   const almacenEmbarque = Number(emb?.almacen_id);
 
   // Los que ya están en este packing no se vuelven a ofrecer (pallet + almacén).
-  const { data: puestosData } = await supabase
-    .from('packing_lineas').select('lote_id, almacen_id').eq('packing_list_id', packingId);
+  const variosAlmacenes = await packingVariosAlmacenes();
+  const { data: puestosData } = variosAlmacenes
+    ? await supabase.from('packing_lineas').select('lote_id, almacen_id').eq('packing_list_id', packingId)
+    : await supabase.from('packing_lineas').select('lote_id').eq('packing_list_id', packingId);
   const clave = (lote: number, almacen: number) => `${lote}@${almacen}`;
-  const puestos = new Set((puestosData ?? []).map((x) => clave(Number(x.lote_id), Number(x.almacen_id))));
+  const puestos = new Set((puestosData ?? []).map((x) =>
+    clave(Number(x.lote_id), Number('almacen_id' in x ? x.almacen_id : almacenEmbarque))));
   /* Un pallet no entra dos veces al mismo packing (aunque tenga saldo en dos almacenes). */
   const lotesPuestos = new Set((puestosData ?? []).map((x) => Number(x.lote_id)));
 
@@ -471,7 +490,7 @@ export async function lotesCargables(packingId: number): Promise<Cargables> {
     })
     .filter((l) => l.bultos_disponibles > 0);
 
-  return { lotes: [...apartadosLista, ...libres], familiasDelEmbarque, almacenEmbarque };
+  return { lotes: [...apartadosLista, ...libres], familiasDelEmbarque, almacenEmbarque, variosAlmacenes };
 }
 
 export async function agregarLoteAlPacking(
@@ -515,7 +534,18 @@ export async function agregarLoteAlPacking(
    * (y el reporte de carga) pallet por pallet. Si es stock libre, va sin línea.
    */
   const { data: pk } = await supabase.from('packing_lists').select('embarque_id, embarques(almacen_id)').eq('id', packingId).maybeSingle();
-  const almacen = almacenId || Number((Array.isArray(pk?.embarques) ? pk?.embarques[0] : pk?.embarques)?.almacen_id);
+  const almacenEmb = Number((Array.isArray(pk?.embarques) ? pk?.embarques[0] : pk?.embarques)?.almacen_id);
+  const almacen = almacenId || almacenEmb;
+  const variosAlmacenes = await packingVariosAlmacenes();
+  if (almacen !== almacenEmb && !variosAlmacenes) {
+    const { data: a } = await supabase.from('almacenes').select('id, nombre').in('id', [almacen, almacenEmb]);
+    const nombre = (id: number) => a?.find((x) => Number(x.id) === id)?.nombre ?? 'otra bodega';
+    return {
+      ok: false,
+      mensaje: `El pallet ${lote?.codigo_pallet ?? loteId} está en ${nombre(almacen)} y el embarque sale de ${nombre(almacenEmb)}: ` +
+        'trasládelo primero (Almacenes › Traslados) y después cárguelo.',
+    };
+  }
 
   /* Con pallets de varios almacenes, que de verdad esté donde se dice. */
   const { data: ex } = await supabase.from('existencias')
@@ -541,7 +571,7 @@ export async function agregarLoteAlPacking(
   const { error } = await supabase.from('packing_lineas').insert({
     packing_list_id: packingId,
     lote_id: loteId,
-    almacen_id: almacen,
+    ...(variosAlmacenes ? { almacen_id: almacen } : {}),
     pedido_linea_id: pedidoLineaId,
     bultos: Math.round(bultos),
     peso_neto_kg: kg,
