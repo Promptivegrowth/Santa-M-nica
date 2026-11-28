@@ -152,7 +152,7 @@ async function CuerpoPlano({ packingId, pk, puedeDespachar }: {
   const [{ data: lineas }, { data: celdas }, { data: supervisores }] = await Promise.all([
     supabase
       .from('packing_lineas')
-      .select('lote_id, bultos, peso_neto_kg, bultos_cargados, kg_cargados, motivo_diferencia, detalle_diferencia, lotes(codigo_pallet, codigo_lote, fecha_produccion, sku_presentaciones(skus(codigo, corte, especies(nombre), formatos(nombre)), presentaciones(descripcion, peso_bulto_kg)))')
+      .select('lote_id, bultos, peso_neto_kg, almacenes(nombre), bultos_cargados, kg_cargados, motivo_diferencia, detalle_diferencia, lotes(codigo_pallet, codigo_lote, fecha_produccion, sku_presentaciones(skus(codigo, corte, especies(nombre), formatos(nombre)), presentaciones(descripcion, peso_bulto_kg)))')
       .eq('packing_list_id', packingId),
     supabase
       .from('plano_estiba')
@@ -189,6 +189,8 @@ async function CuerpoPlano({ packingId, pk, puedeDespachar }: {
       corte: (sku?.corte as string) ?? '',
       presentacion: (pres?.descripcion as string) ?? '',
       pesoBulto: Number(pres?.peso_bulto_kg ?? 0),
+      /* De qué almacén sale (095): un contenedor puede llevar de varios. */
+      almacen: String((Array.isArray(l.almacenes) ? l.almacenes[0] : l.almacenes)?.nombre ?? ''),
       bultos: Number(l.bultos ?? 0),
       peso: Number(l.peso_neto_kg ?? 0),
       /* Lo cargado: igual a lo de arriba salvo que al despachar saliera otra cosa (075). */
@@ -366,6 +368,7 @@ async function CuerpoPlano({ packingId, pk, puedeDespachar }: {
             lote_id: l.loteId,
             pallet: l.pallet,
             producto: `${l.especie} · ${l.corte} · ${l.presentacion}`,
+            almacen: l.almacen,
             bultos: l.bultos,
             peso: l.peso,
             bultos_cargados: l.bultosCargados,

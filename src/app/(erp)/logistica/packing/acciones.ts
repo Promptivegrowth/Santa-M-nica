@@ -33,6 +33,7 @@ import { revalidatePath } from 'next/cache';
 import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servidor';
 import { PUEDEN_PACKING, mensajeNoPuede, mensajeDeBase } from '@/lib/permisosLogistica';
 import { normalizarNumeroPacking, problemaNumeroPacking } from '@/lib/numeroPacking';
+import { traerTodo } from '@/lib/traerTodo';
 
 export type Resultado =
   | { ok: true; mensaje: string }
@@ -245,17 +246,26 @@ export async function regenerarPlano(packingId: number): Promise<Resultado> {
  *
  *   1. Los APARTADOS para los pedidos de este embarque. Son los que hay que
  *      cargar: alguien ya decidió que esa mercadería es de ese cliente.
- *   2. El resto del stock libre de la bodega, por si hay que completar.
+ *   2. El resto del stock libre, por si hay que completar.
  *
  * Los apartados no aparecían en absoluto, y era un agujero de los grandes:
  * reservar un pallet le baja el disponible a cero, y el filtro pedía
  * disponible mayor que cero. O sea que reservar volvía el pallet incargable y
  * la cadena se rompía justo entre apartar y despachar.
+ *
+ * DE TODOS LOS ALMACENES (Dany, 28/11)
+ * Antes solo se ofrecía la bodega del embarque, y un contenedor que sale de
+ * Cámara 03 se completa con pallets de Cámara 01, 02 o de Freeko. Ahora viene
+ * el stock de todos los almacenes, cada pallet con el suyo, y la pantalla lo
+ * filtra por familia, almacén y cámara. Cada pallet cargado guarda de qué
+ * almacén sale, y el despacho lo descuenta de ahí (095).
  */
 export type LoteCargable = {
   lote_id: number;
   codigo_pallet: string;
   producto: string;
+  /** La familia comercial (NUCAS, ALAS FRESCAS…): el primer filtro de Dany. */
+  familia: string;
   fecha_produccion: string;
   meses: number;
   bultos_disponibles: number;
@@ -264,24 +274,55 @@ export type LoteCargable = {
   kg_por_bulto: number;
   /** Si está apartado para un pedido de este embarque, cuál. */
   reservado_para: string | null;
-  /** La bodega del embarque: hace falta para dividir el pallet al cargarlo (12/11). */
+  /** De dónde sale: hace falta para cargarlo y para dividirlo (12/11, 095). */
   almacen_id: number;
+  /** «Santa Mónica», «Freeko»…: el filtro «Almacén». */
+  operador: string;
+  /** «Cámara 01»…, o vacío si el almacén no lleva cámaras. */
+  camara: string;
 };
 
-export async function lotesCargables(packingId: number): Promise<LoteCargable[]> {
+export type Cargables = {
+  lotes: LoteCargable[];
+  /** Las familias de los pedidos del embarque: la lista arranca filtrada por ellas. */
+  familiasDelEmbarque: string[];
+  /** La bodega del embarque, para avisar cuando un pallet sale de otra. */
+  almacenEmbarque: number;
+};
+
+type InfoProducto = { texto: string; kgBulto: number; familia: string };
+
+export async function lotesCargables(packingId: number): Promise<Cargables> {
   const supabase = await crearClienteServidor();
+  const vacio: Cargables = { lotes: [], familiasDelEmbarque: [], almacenEmbarque: 0 };
 
   const { data: pk } = await supabase
     .from('packing_lists').select('embarque_id, embarques(almacen_id)').eq('id', packingId).maybeSingle();
-  if (!pk) return [];
+  if (!pk) return vacio;
 
   const emb = Array.isArray(pk.embarques) ? pk.embarques[0] : pk.embarques;
-  const almacenId = Number(emb?.almacen_id);
+  const almacenEmbarque = Number(emb?.almacen_id);
 
-  // Los que ya están en este packing no se vuelven a ofrecer.
+  // Los que ya están en este packing no se vuelven a ofrecer (pallet + almacén).
   const { data: puestosData } = await supabase
-    .from('packing_lineas').select('lote_id').eq('packing_list_id', packingId);
-  const puestos = new Set((puestosData ?? []).map((x) => Number(x.lote_id)));
+    .from('packing_lineas').select('lote_id, almacen_id').eq('packing_list_id', packingId);
+  const clave = (lote: number, almacen: number) => `${lote}@${almacen}`;
+  const puestos = new Set((puestosData ?? []).map((x) => clave(Number(x.lote_id), Number(x.almacen_id))));
+  /* Un pallet no entra dos veces al mismo packing (aunque tenga saldo en dos almacenes). */
+  const lotesPuestos = new Set((puestosData ?? []).map((x) => Number(x.lote_id)));
+
+  const { data: almacenes } = await supabase.from('almacenes').select('id, nombre, operador');
+  const { data: camaras } = await supabase.from('camaras').select('id, nombre');
+  const almacenDe = new Map((almacenes ?? []).map((a) => [Number(a.id), a]));
+  const camaraDe = new Map((camaras ?? []).map((c) => [Number(c.id), String(c.nombre)]));
+  const dondeEsta = (almacenId: number, camaraId: number | null) => {
+    const a = almacenDe.get(almacenId);
+    const nombre = String(a?.nombre ?? '');
+    return {
+      operador: String(a?.operador || nombre.split('·')[0]).trim() || '—',
+      camara: (camaraId ? camaraDe.get(camaraId) : null) ?? (nombre.includes('·') ? nombre.split('·')[1].trim() : ''),
+    };
+  };
 
   /* ---- 1 · Lo APARTADO para los pedidos de este embarque ----
      Es lo que de verdad hay que cargar. Se busca por las reservas, no por el
@@ -294,17 +335,21 @@ export async function lotesCargables(packingId: number): Promise<LoteCargable[]>
   const { data: apartados } = idsPedidos.length
     ? await supabase
         .from('reservas')
-        .select('lote_id, bultos, peso_neto_kg, lotes(codigo_pallet, fecha_produccion, sku_presentacion_id), pedido_lineas!inner(pedido_id, pedidos(numero_proforma, clientes(razon_social)))')
-        .eq('almacen_id', almacenId)
+        .select('lote_id, almacen_id, bultos, peso_neto_kg, lotes(codigo_pallet, fecha_produccion, sku_presentacion_id), pedido_lineas!inner(pedido_id, pedidos(numero_proforma, clientes(razon_social)))')
         .in('estado', ['activa', 'en_preparacion'])
         .in('pedido_lineas.pedido_id', idsPedidos)
     : { data: [] };
 
-  /*
-   * Solo lotes de la MISMA bodega desde la que sale el embarque. Cargar un
-   * pallet que está en otra cámara exigiría un traslado antes, y ofrecerlo
-   * aquí sería prometer algo que el camión no puede cumplir.
-   */
+  /* Las familias de lo que pidió el cliente: con eso arranca filtrada la lista. */
+  const { data: lineasPedido } = idsPedidos.length
+    ? await supabase.from('pedido_lineas').select('sku_presentaciones(skus(clasificacion_comercial))').in('pedido_id', idsPedidos)
+    : { data: [] };
+  const familiasDelEmbarque = [...new Set((lineasPedido ?? []).map((l) => {
+    const sp = Array.isArray(l.sku_presentaciones) ? l.sku_presentaciones[0] : l.sku_presentaciones;
+    const sku = Array.isArray(sp?.skus) ? sp?.skus[0] : sp?.skus;
+    return String(sku?.clasificacion_comercial ?? '').trim();
+  }).filter(Boolean))].sort();
+
   /*
    * Los pallets «Solo mercado nacional» (061) solo se ofrecen si el embarque
    * lleva algún pedido de mercado nacional; la base impide además cargarlos
@@ -314,82 +359,75 @@ export async function lotesCargables(packingId: number): Promise<LoteCargable[]>
     ? await supabase.from('pedidos').select('tipo_despacho').in('id', idsPedidos)
     : { data: [] as { tipo_despacho: string }[] };
   const llevaNacional = (tipos ?? []).some((t) => t.tipo_despacho === 'mercado_nacional');
-  let consultaStock = supabase
-    .from('v_stock_lote')
-    .select('lote_id, codigo_pallet, fecha_produccion, meses_almacenado, fisico_bultos, disponible_kg, bloqueado_kg, sku_presentacion_id')
-    .eq('almacen_id', almacenId)
-    .gt('disponible_kg', 0);
-  if (!llevaNacional) consultaStock = consultaStock.eq('solo_nacional_kg', 0);
-  const { data: stock } = await consultaStock
-    .order('fecha_produccion', { ascending: true })
-    .limit(120);
 
-  const ids = (stock ?? []).map((s) => s.sku_presentacion_id as number);
-  const { data: productos } = ids.length
-    ? await supabase
-        .from('sku_presentaciones')
-        .select('id, skus(codigo, corte, especies(nombre)), presentaciones(descripcion, peso_bulto_kg)')
-        .in('id', [...new Set(ids)])
-    : { data: [] };
+  /* Todo el stock con disponible, de todos los almacenes, sin el tope de
+     120 filas de antes: con varios almacenes se quedaba corto. */
+  const stock = await traerTodo<{
+    lote_id: number; almacen_id: number; camara_id: number | null; codigo_pallet: string;
+    fecha_produccion: string; meses_almacenado: number; disponible_kg: number; bloqueado_kg: number;
+    sku_presentacion_id: number;
+  }>((d, h) => {
+    let q = supabase
+      .from('v_stock_lote')
+      .select('lote_id, almacen_id, camara_id, codigo_pallet, fecha_produccion, meses_almacenado, disponible_kg, bloqueado_kg, sku_presentacion_id')
+      .gt('disponible_kg', 0);
+    if (!llevaNacional) q = q.eq('solo_nacional_kg', 0);
+    return q.order('fecha_produccion', { ascending: true }).order('lote_id').order('almacen_id').range(d, h);
+  });
 
-  const desc = new Map(
-    (productos ?? []).map((p) => {
-      const sku = Array.isArray(p.skus) ? p.skus[0] : p.skus;
-      const esp = Array.isArray(sku?.especies) ? sku.especies[0] : sku?.especies;
-      const pres = Array.isArray(p.presentaciones) ? p.presentaciones[0] : p.presentaciones;
-      return [
-        p.id as number,
-        {
-          texto: `${sku?.codigo ?? ''} · ${esp?.nombre ?? ''} · ${sku?.corte ?? ''} · ${pres?.descripcion ?? ''}`,
-          kgBulto: Number(pres?.peso_bulto_kg ?? 0) || 1,
-        },
-      ];
-    })
-  );
+  /* Los productos: los del stock y los de lo apartado, que pueden no estar en él. */
+  const ids = [...new Set([
+    ...stock.map((s) => Number(s.sku_presentacion_id)),
+    ...(apartados ?? []).map((r) => {
+      const lote = Array.isArray(r.lotes) ? r.lotes[0] : r.lotes;
+      return Number(lote?.sku_presentacion_id);
+    }),
+  ].filter(Boolean))];
 
-  /* Los productos de los lotes apartados, que pueden no estar en `stock`. */
-  const idsApartados = [...new Set((apartados ?? []).map((r) => {
-    const lote = Array.isArray(r.lotes) ? r.lotes[0] : r.lotes;
-    return Number(lote?.sku_presentacion_id);
-  }).filter(Boolean))];
-
-  const faltantes = idsApartados.filter((id) => !desc.has(id));
-  if (faltantes.length) {
-    const { data: extra } = await supabase
+  const desc = new Map<number, InfoProducto>();
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data: productos } = await supabase
       .from('sku_presentaciones')
-      .select('id, skus(codigo, corte, especies(nombre)), presentaciones(descripcion, peso_bulto_kg)')
-      .in('id', faltantes);
-    for (const p of extra ?? []) {
+      .select('id, skus(codigo, corte, clasificacion_comercial, especies(nombre)), presentaciones(descripcion, peso_bulto_kg)')
+      .in('id', ids.slice(i, i + 200));
+    for (const p of productos ?? []) {
       const sku = Array.isArray(p.skus) ? p.skus[0] : p.skus;
       const esp = Array.isArray(sku?.especies) ? sku.especies[0] : sku?.especies;
       const pres = Array.isArray(p.presentaciones) ? p.presentaciones[0] : p.presentaciones;
       desc.set(p.id as number, {
         texto: `${sku?.codigo ?? ''} · ${esp?.nombre ?? ''} · ${sku?.corte ?? ''} · ${pres?.descripcion ?? ''}`,
         kgBulto: Number(pres?.peso_bulto_kg ?? 0) || 1,
+        familia: String(sku?.clasificacion_comercial ?? '').trim(),
       });
     }
   }
 
+  /* La cámara de cada pallet, que la reserva no trae. */
+  const camaraDeExistencia = new Map(stock.map((s) => [clave(s.lote_id, s.almacen_id), s.camara_id]));
+
   /* Un mismo pallet puede tener varias reservas del embarque: se suman. */
-  const porLote = new Map<number, LoteCargable>();
+  const porLote = new Map<string, LoteCargable>();
   for (const r of apartados ?? []) {
     const lote = Array.isArray(r.lotes) ? r.lotes[0] : r.lotes;
     const pl = Array.isArray(r.pedido_lineas) ? r.pedido_lineas[0] : r.pedido_lineas;
     const ped = Array.isArray(pl?.pedidos) ? pl.pedidos[0] : pl?.pedidos;
     const cli = Array.isArray(ped?.clientes) ? ped.clientes[0] : ped?.clientes;
     const loteId = Number(r.lote_id);
-    if (puestos.has(loteId)) continue;
+    const almacenId = Number(r.almacen_id);
+    const k = clave(loteId, almacenId);
+    if (puestos.has(k) || lotesPuestos.has(loteId)) continue;
 
     const info = desc.get(Number(lote?.sku_presentacion_id));
-    const previo = porLote.get(loteId);
+    const previo = porLote.get(k);
     if (previo) {
       previo.bultos_disponibles += Number(r.bultos ?? 0);
       previo.kg_disponibles += Number(r.peso_neto_kg ?? 0);
     } else {
-      porLote.set(loteId, {
+      porLote.set(k, {
         lote_id: loteId,
         codigo_pallet: String(lote?.codigo_pallet ?? loteId),
         producto: info?.texto ?? '—',
+        familia: info?.familia ?? '',
         fecha_produccion: String(lote?.fecha_produccion ?? ''),
         meses: 0,
         bultos_disponibles: Number(r.bultos ?? 0),
@@ -397,6 +435,7 @@ export async function lotesCargables(packingId: number): Promise<LoteCargable[]>
         kg_por_bulto: info?.kgBulto ?? 1,
         reservado_para: `${ped?.numero_proforma ?? '—'} · ${cli?.razon_social ?? ''}`.trim(),
         almacen_id: almacenId,
+        ...dondeEsta(almacenId, camaraDeExistencia.get(k) ?? null),
       });
     }
   }
@@ -404,19 +443,20 @@ export async function lotesCargables(packingId: number): Promise<LoteCargable[]>
   const apartadosLista = [...porLote.values()];
   const yaApartado = new Set(apartadosLista.map((l) => l.lote_id));
 
-  /* ---- 2 · El resto del stock libre de la bodega ---- */
-  const libres = (stock ?? [])
+  /* ---- 2 · El resto del stock libre ---- */
+  const libres = stock
     .filter((s) =>
-      !puestos.has(Number(s.lote_id)) &&
+      !lotesPuestos.has(Number(s.lote_id)) &&
       !yaApartado.has(Number(s.lote_id)) &&
       Number(s.bloqueado_kg) === 0)
-    .map((s) => {
-      const info = desc.get(s.sku_presentacion_id as number);
+    .map((s): LoteCargable => {
+      const info = desc.get(Number(s.sku_presentacion_id));
       const kg = Number(s.disponible_kg);
       return {
-        lote_id: s.lote_id as number,
-        codigo_pallet: s.codigo_pallet as string,
+        lote_id: Number(s.lote_id),
+        codigo_pallet: String(s.codigo_pallet),
         producto: info?.texto ?? '—',
+        familia: info?.familia ?? '',
         fecha_produccion: String(s.fecha_produccion),
         meses: Number(s.meses_almacenado ?? 0),
         // Los bultos que se pueden cargar salen del peso disponible, no del
@@ -424,20 +464,23 @@ export async function lotesCargables(packingId: number): Promise<LoteCargable[]>
         bultos_disponibles: Math.floor(kg / (info?.kgBulto ?? 1)),
         kg_disponibles: kg,
         kg_por_bulto: info?.kgBulto ?? 1,
-        reservado_para: null as string | null,
-        almacen_id: almacenId,
+        reservado_para: null,
+        almacen_id: Number(s.almacen_id),
+        ...dondeEsta(Number(s.almacen_id), s.camara_id),
       };
     })
     .filter((l) => l.bultos_disponibles > 0);
 
-  return [...apartadosLista, ...libres];
+  return { lotes: [...apartadosLista, ...libres], familiasDelEmbarque, almacenEmbarque };
 }
 
 export async function agregarLoteAlPacking(
   packingId: number,
   loteId: number,
   bultos: number,
-  kg: number
+  kg: number,
+  /** De qué almacén sale (095). Sin él, de la bodega del embarque. */
+  almacenId?: number
 ): Promise<Resultado> {
   const permiso = await autorizar();
   if (permiso.error) return { ok: false, mensaje: permiso.error };
@@ -472,7 +515,18 @@ export async function agregarLoteAlPacking(
    * (y el reporte de carga) pallet por pallet. Si es stock libre, va sin línea.
    */
   const { data: pk } = await supabase.from('packing_lists').select('embarque_id, embarques(almacen_id)').eq('id', packingId).maybeSingle();
-  const almacen = Number((Array.isArray(pk?.embarques) ? pk?.embarques[0] : pk?.embarques)?.almacen_id);
+  const almacen = almacenId || Number((Array.isArray(pk?.embarques) ? pk?.embarques[0] : pk?.embarques)?.almacen_id);
+
+  /* Con pallets de varios almacenes, que de verdad esté donde se dice. */
+  const { data: ex } = await supabase.from('existencias')
+    .select('bultos, almacenes(nombre)').eq('lote_id', loteId).eq('almacen_id', almacen).maybeSingle();
+  if (!ex || Number(ex.bultos) < Math.round(bultos)) {
+    const alm = Array.isArray(ex?.almacenes) ? ex?.almacenes[0] : ex?.almacenes;
+    return {
+      ok: false,
+      mensaje: `El pallet ${lote?.codigo_pallet ?? loteId} tiene ${Number(ex?.bultos ?? 0)} bultos en ${alm?.nombre ?? 'ese almacén'}: no se pueden cargar ${Math.round(bultos)}. Recargue la lista.`,
+    };
+  }
   const { data: delEmbarque } = await supabase.from('embarque_pedidos').select('pedido_id').eq('embarque_id', Number(pk?.embarque_id));
   const pedidosEmbarque = (delEmbarque ?? []).map((x) => Number(x.pedido_id));
   const { data: apartadas } = pedidosEmbarque.length
@@ -487,6 +541,7 @@ export async function agregarLoteAlPacking(
   const { error } = await supabase.from('packing_lineas').insert({
     packing_list_id: packingId,
     lote_id: loteId,
+    almacen_id: almacen,
     pedido_linea_id: pedidoLineaId,
     bultos: Math.round(bultos),
     peso_neto_kg: kg,

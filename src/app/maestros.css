@@ -1216,3 +1216,27 @@ table.datos thead th small {
 .costos-tareas h3 { margin: 0; font-size: .95rem; color: var(--tinta); }
 .costos-tareas h3 small { display: block; font-size: .72rem; font-weight: 400; color: var(--tinta-3); }
 .costos-tareas p { margin: 0; font-size: .82rem; color: var(--tinta-2); line-height: 1.5; }
+
+/* --- Cargar pallets: filtros de Dany (28/11) -----------------------------
+   Familia, almacén, cámara y un buscador arriba de la lista de stock, que
+   ahora trae todos los almacenes.
+   -------------------------------------------------------------------------- */
+.cargar-filtros {
+  display: flex; flex-wrap: wrap; gap: .5rem .6rem; align-items: flex-end;
+  padding: .6rem .3rem .5rem;
+  border-block-end: 1px solid var(--linea);
+}
+.cargar-filtros .filtro-campo > span { font-size: .7rem; color: var(--tinta-3); }
+.cargar-filtros .campo { min-width: 9rem; padding: .3rem .5rem; font-size: .8rem; }
+.cargar-filtros .cargar-busca { flex: 1 1 16rem; }
+.cargar-filtros .cargar-busca .campo { width: 100%; }
+.cargar-otra {
+  display: inline-block; margin-inline-start: .35rem;
+  padding: 0 .35rem; border-radius: 3px;
+  font-size: .64rem; font-weight: 600;
+  color: var(--atencion); background: var(--atencion-suave);
+}
+@media (max-width: 640px) {
+  .cargar-filtros .filtro-campo { flex: 1 1 100%; }
+  .cargar-filtros .campo { min-width: 0; width: 100%; }
+}

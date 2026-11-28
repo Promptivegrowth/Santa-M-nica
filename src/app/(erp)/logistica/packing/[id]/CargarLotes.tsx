@@ -5,26 +5,29 @@
  *  CARGAR PALLETS EN EL CONTENEDOR
  * ============================================================================
  *  Antes de repartir sacos en el plano hay que decir QUÉ pallets se van a
- *  cargar. Se ofrecen solo los que sirven: de la misma bodega desde la que
- *  sale el embarque, con saldo disponible y sin bloqueo de calidad.
+ *  cargar. Se ofrecen los que sirven: con saldo disponible y sin bloqueo de
+ *  calidad.
  *
- *  POR QUÉ SOLO DE ESA BODEGA
- *  Porque un pallet que está en otra cámara exigiría un traslado antes.
- *  Ofrecerlo aquí sería prometer algo que el camión no puede cumplir el día
- *  de la carga.
+ *  DE TODOS LOS ALMACENES (Dany, 28/11)
+ *  «Que la lista sea todo el stock de la familia de todos los almacenes, con
+ *  dos filtros (por almacén y por cámara) y un buscador, para seleccionar más
+ *  rápido.» Un contenedor que sale de Cámara 03 se completa con pallets de
+ *  Cámara 01, 02 o de Freeko: antes solo se veía la bodega del embarque. La
+ *  lista arranca con la familia de los pedidos (NUCAS, por ejemplo); cada
+ *  pallet sale de su almacén y el despacho lo descuenta de ahí (095).
  *
  *  Los bultos que se proponen salen del peso DISPONIBLE, no del físico: parte
  *  del pallet puede estar apartada para otro pedido.
  * ============================================================================
  */
-import { useState, useTransition } from 'react';
+import { useMemo, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Icono } from '@/components/estructura/Icono';
 import { accionSegura } from '@/lib/accionSegura';
 import './despachar.css';
 import {
   lotesCargables, agregarLoteAlPacking, quitarLoteDelPacking,
-  type LoteCargable,
+  type LoteCargable, type Cargables,
 } from '../acciones';
 import { dividirPallet } from '@/app/(erp)/almacenes/lotes/acciones';
 
@@ -39,10 +42,22 @@ const MOTIVO_TEXTO: Record<string, string> = {
   otro: 'Otro',
 };
 
+/** «Las del pedido» en el filtro de familia: la lista arranca así. */
+const DEL_PEDIDO = '__pedido';
+/** Cuántas filas se pintan como mucho: con el buscador se llega al resto. */
+const TOPE_FILAS = 300;
+
+/** Un pallet puede tener saldo en dos almacenes: la clave lleva los dos. */
+const claveDe = (l: LoteCargable) => `${l.lote_id}@${l.almacen_id}`;
+/** Para buscar «33042» o «j23 26» sin importar espacios ni mayúsculas. */
+const plano = (t: string) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, '');
+
 export type PalletCargado = {
   lote_id: number;
   pallet: string;
   producto: string;
+  /** De qué almacén sale (095). */
+  almacen: string;
   /** Lo que hay en el contenedor; ya despachado, lo que SALIÓ. */
   bultos: number;
   peso: number;
@@ -74,7 +89,7 @@ export function CargarLotes({
   const [cargando, iniciarCarga] = useTransition();
   const [guardando, iniciarGuardado] = useTransition();
 
-  const [candidatos, setCandidatos] = useState<LoteCargable[] | null>(null);
+  const [datos, setDatos] = useState<Cargables | null>(null);
   const [elegido, setElegido] = useState<LoteCargable | null>(null);
   const [bultos, setBultos] = useState(0);
   const [aviso, setAviso] = useState<{ tipo: 'ok' | 'mal'; texto: string } | null>(null);
@@ -83,13 +98,33 @@ export function CargarLotes({
   const [codigoNuevo, setCodigoNuevo] = useState('');
   const parcial = !!elegido && bultos > 0 && bultos < elegido.bultos_disponibles;
 
+  /* Los filtros de Dany: familia, almacén, cámara y el buscador. */
+  const [familia, setFamilia] = useState(DEL_PEDIDO);
+  const [operador, setOperador] = useState('');
+  const [camara, setCamara] = useState('');
+  const [busca, setBusca] = useState('');
+  /* Los marcados para cargar enteros de una vez. */
+  const [marcados, setMarcados] = useState<Set<string>>(new Set());
+
+  const candidatos = datos?.lotes ?? null;
+
+  /** Trae la lista otra vez, sin tocar los filtros. */
+  async function recargar() {
+    const r = await conRed(() => lotesCargables(packingId));
+    if ('mensaje' in r) { setAviso({ tipo: 'mal', texto: r.mensaje }); return; }
+    setDatos(r);
+    setMarcados(new Set());
+  }
+
   function abrir() {
     setAviso(null);
     iniciarCarga(async () => {
       const r = await conRed(() => lotesCargables(packingId));
-      if (!Array.isArray(r)) { setAviso({ tipo: 'mal', texto: r.mensaje }); return; }
-      setCandidatos(r);
+      if ('mensaje' in r) { setAviso({ tipo: 'mal', texto: r.mensaje }); return; }
+      setDatos(r);
       setElegido(null);
+      setMarcados(new Set());
+      setFamilia(r.familiasDelEmbarque.length ? DEL_PEDIDO : '');
     });
   }
 
@@ -119,15 +154,14 @@ export function CargarLotes({
         loteId = d.lote_nuevo_id;
         previo = d.mensaje + ' ';
       }
-      const r = await conRed(() => agregarLoteAlPacking(packingId, loteId, bultos, kg));
+      const r = await conRed(() => agregarLoteAlPacking(packingId, loteId, bultos, kg, elegido.almacen_id));
       setAviso({ tipo: r.ok ? 'ok' : 'mal', texto: previo + r.mensaje });
       if (previo) router.refresh();
       setCodigoNuevo('');
       if (r.ok) {
         setElegido(null);
         router.refresh();
-        const lista = await conRed(() => lotesCargables(packingId));
-        if (Array.isArray(lista)) setCandidatos(lista);
+        await recargar();
       }
     });
   }
@@ -139,32 +173,26 @@ export function CargarLotes({
       setAviso({ tipo: r.ok ? 'ok' : 'mal', texto: r.mensaje });
       if (r.ok) {
         router.refresh();
-        if (candidatos) {
-          const lista = await conRed(() => lotesCargables(packingId));
-          if (Array.isArray(lista)) setCandidatos(lista);
-        }
+        if (datos) await recargar();
       }
     });
   }
 
-  const apartados = (candidatos ?? []).filter((l) => l.reservado_para);
-  const libres = (candidatos ?? []).filter((l) => !l.reservado_para);
-
   /**
-   * Carga de una vez todos los pallets apartados para este embarque.
+   * Carga de una vez una lista de pallets, cada uno con todo su disponible.
    *
-   * Es el caso normal: si alguien ya decidió qué mercadería es de qué cliente,
-   * el contenedor lleva eso. Hacerlo pallet por pallet solo añade clics y
-   * ocasiones de saltarse uno.
+   * Sirve para los apartados (el caso normal: si alguien ya decidió qué
+   * mercadería es de qué cliente, el contenedor lleva eso) y para los que Dany
+   * marca en la lista. Hacerlo pallet por pallet solo añade clics.
    */
-  function agregarTodosApartados() {
+  function agregarVarios(lista: LoteCargable[]) {
     setAviso(null);
     iniciarGuardado(async () => {
       let bien = 0;
       const fallos: string[] = [];
-      for (const l of apartados) {
+      for (const l of lista) {
         const r = await conRed(() => agregarLoteAlPacking(
-          packingId, l.lote_id, l.bultos_disponibles, l.kg_disponibles
+          packingId, l.lote_id, l.bultos_disponibles, l.kg_disponibles, l.almacen_id
         ));
         if (r.ok) bien += 1;
         else fallos.push(`${l.codigo_pallet}: ${r.mensaje}`);
@@ -178,16 +206,81 @@ export function CargarLotes({
           : `No se pudo cargar ninguno. ${fallos.join(' · ')}`,
       });
       router.refresh();
-      const lista = await conRed(() => lotesCargables(packingId));
-      if (Array.isArray(lista)) setCandidatos(lista);
+      await recargar();
       setElegido(null);
     });
   }
+
+  /* ---- Los filtros ---- */
+  const familiasPedido = useMemo(() => datos?.familiasDelEmbarque ?? [], [datos]);
+  const opciones = useMemo(() => {
+    const todos = candidatos ?? [];
+    const familias = [...new Set(todos.map((l) => l.familia).filter(Boolean))].sort();
+    const operadores = [...new Set(todos.map((l) => l.operador))].sort((a, b) =>
+      // Santa Mónica primero: es la planta.
+      (a.startsWith('Santa') ? 0 : 1) - (b.startsWith('Santa') ? 0 : 1) || a.localeCompare(b));
+    const camaras = [...new Set(todos
+      .filter((l) => !operador || l.operador === operador)
+      .map((l) => l.camara).filter(Boolean))].sort();
+    return { familias, operadores, camaras };
+  }, [candidatos, operador]);
+
+  /** Almacén, cámara y buscador. */
+  const pasaLugar = useMemo(() => {
+    const texto = plano(busca.trim());
+    return (l: LoteCargable) =>
+      (!operador || l.operador === operador) &&
+      (!camara || l.camara === camara) &&
+      (!texto || plano(`${l.codigo_pallet} ${l.producto} ${l.reservado_para ?? ''}`).includes(texto));
+  }, [operador, camara, busca]);
+  const pasaFamilia = (l: LoteCargable) =>
+    familia === '' || (familia === DEL_PEDIDO ? familiasPedido.includes(l.familia) : l.familia === familia);
+
+  /* Lo apartado para el embarque se ve aunque no sea de la familia elegida:
+     es lo que hay que cargar. Almacén, cámara y buscador sí lo filtran. */
+  const apartados = (candidatos ?? []).filter((l) => l.reservado_para && pasaLugar(l));
+  const libresTodos = (candidatos ?? []).filter((l) => !l.reservado_para);
+  const libres = libresTodos.filter((l) => pasaFamilia(l) && pasaLugar(l));
+  const libresVistos = libres.slice(0, TOPE_FILAS);
+  const kgFiltrados = libres.reduce((s, l) => s + l.kg_disponibles, 0);
+
+  const marcadosLista = libresTodos.filter((l) => marcados.has(claveDe(l)));
+  const kgMarcados = marcadosLista.reduce((s, l) => s + l.kg_disponibles, 0);
+  const todosVistosMarcados = libresVistos.length > 0 && libresVistos.every((l) => marcados.has(claveDe(l)));
+
+  function marcar(l: LoteCargable) {
+    setMarcados((m) => {
+      const n = new Set(m);
+      const k = claveDe(l);
+      if (n.has(k)) n.delete(k); else n.add(k);
+      return n;
+    });
+  }
+  function marcarVistos() {
+    setMarcados((m) => {
+      const n = new Set(m);
+      for (const l of libresVistos) { if (todosVistosMarcados) n.delete(claveDe(l)); else n.add(claveDe(l)); }
+      return n;
+    });
+  }
+  function limpiarFiltros() {
+    setFamilia(familiasPedido.length ? DEL_PEDIDO : '');
+    setOperador('');
+    setCamara('');
+    setBusca('');
+  }
+  const conFiltros = operador || camara || busca || familia !== (familiasPedido.length ? DEL_PEDIDO : '');
+
+  /** Dónde está, como lo dice Dany: «Santa Mónica · Cámara 02», «Freeko». */
+  const donde = (l: LoteCargable) => (l.camara ? `${l.operador} · ${l.camara}` : l.operador);
+  const deOtraBodega = (l: LoteCargable) => !!datos && l.almacen_id !== datos.almacenEmbarque;
 
   const totalBultos = cargados.reduce((s, l) => s + l.bultos, 0);
   const totalKg = cargados.reduce((s, l) => s + l.peso, 0);
   /* Ya despachado y con alguna diferencia: se enseña cargado contra salido (075). */
   const conDiferencias = despachado && cargados.some((l) => l.motivo);
+  /* La columna de almacén solo si el contenedor lleva pallets de más de uno. */
+  const variosAlmacenes = new Set(cargados.map((l) => l.almacen)).size > 1;
 
   return (
     <div className="cargar">
@@ -199,7 +292,7 @@ export function CargarLotes({
         </span>
         {puede && (
           <button type="button" className="btn btn-secundario btn-chico"
-                  onClick={candidatos ? () => setCandidatos(null) : abrir} disabled={cargando}>
+                  onClick={candidatos ? () => setDatos(null) : abrir} disabled={cargando}>
             <Icono nombre="mas" tamano={14} />
             {cargando ? 'Buscando…' : candidatos ? 'Cerrar' : 'Agregar pallet'}
           </button>
@@ -226,6 +319,7 @@ export function CargarLotes({
             <thead>
               <tr>
                 <th>Pallet</th><th>Producto</th>
+                {variosAlmacenes && <th>Sale de</th>}
                 {conDiferencias ? (
                   <>
                     <th className="num">Cargado</th><th className="num">Despachado</th><th>Diferencia y motivo</th>
@@ -252,6 +346,7 @@ export function CargarLotes({
                     {l.producto}
                     {l.bloqueo && <span className="marca-diferencia" style={{ color: 'var(--critico)' }}>{l.bloqueo}: no puede salir.</span>}
                   </td>
+                  {variosAlmacenes && <td style={{ fontSize: '.74rem' }}>{l.almacen}</td>}
                   {conDiferencias ? (
                     <>
                       <td className="num mono">{cifra(l.bultos_cargados)} b · {cifra(l.peso_cargado, 1)} kg</td>
@@ -289,6 +384,47 @@ export function CargarLotes({
       {/* ---------- Los candidatos ---------- */}
       {candidatos && (
         <div className="cargar-panel">
+          {/* Los filtros de Dany, arriba de la lista. */}
+          <div className="cargar-filtros" data-bloque="filtros-pallets">
+            <label className="filtro-campo cargar-busca">
+              <span>Buscar pallet</span>
+              <input className="campo mono" type="search" value={busca} autoFocus
+                     placeholder="N° de pallet, código o producto: 33042, J23 26…"
+                     onChange={(e) => setBusca(e.target.value)} autoComplete="off" />
+            </label>
+            <label className="filtro-campo">
+              <span>Familia</span>
+              <select className="campo" value={familia} onChange={(e) => setFamilia(e.target.value)}>
+                {familiasPedido.length > 0 && (
+                  <option value={DEL_PEDIDO}>La del pedido: {familiasPedido.join(', ')}</option>
+                )}
+                <option value="">Todas las familias</option>
+                {opciones.familias.map((f) => <option key={f} value={f}>{f}</option>)}
+              </select>
+            </label>
+            <label className="filtro-campo">
+              <span>Almacén</span>
+              <select className="campo" value={operador}
+                      onChange={(e) => { setOperador(e.target.value); setCamara(''); }}>
+                <option value="">Todos los almacenes</option>
+                {opciones.operadores.map((o) => <option key={o} value={o}>{o}</option>)}
+              </select>
+            </label>
+            <label className="filtro-campo">
+              <span>Cámara</span>
+              <select className="campo" value={camara} onChange={(e) => setCamara(e.target.value)}
+                      disabled={opciones.camaras.length === 0}>
+                <option value="">{opciones.camaras.length ? 'Todas las cámaras' : 'Sin cámaras'}</option>
+                {opciones.camaras.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </label>
+            {conFiltros && (
+              <button type="button" className="btn btn-sutil btn-chico" onClick={limpiarFiltros}>
+                Limpiar filtros
+              </button>
+            )}
+          </div>
+
           {/*
             Dos grupos, y el orden no es estético: lo apartado para los pedidos
             de este embarque es lo que hay que cargar —alguien ya decidió que
@@ -304,7 +440,7 @@ export function CargarLotes({
                 </div>
                 {apartados.length > 1 && (
                   <button type="button" className="btn btn-primario btn-chico"
-                          onClick={agregarTodosApartados} disabled={guardando}>
+                          onClick={() => agregarVarios(apartados)} disabled={guardando}>
                     <Icono nombre="packing" tamano={14} />
                     {guardando ? 'Cargando…' : `Cargar los ${apartados.length}`}
                   </button>
@@ -315,21 +451,22 @@ export function CargarLotes({
                 <table className="datos">
                   <thead>
                     <tr>
-                      <th>Pallet</th><th>Producto</th><th>Para</th>
+                      <th>Pallet</th><th>Producto</th><th>Almacén</th><th>Para</th>
                       <th className="num">Apartado</th><th className="num">Bultos</th><th></th>
                     </tr>
                   </thead>
                   <tbody>
                     {apartados.map((l) => (
-                      <tr key={l.lote_id} data-elegido={elegido?.lote_id === l.lote_id ? 'si' : 'no'}>
+                      <tr key={claveDe(l)} data-elegido={elegido && claveDe(elegido) === claveDe(l) ? 'si' : 'no'}>
                         <td className="mono">{l.codigo_pallet}</td>
                         <td style={{ fontSize: '.76rem' }}>{l.producto}</td>
+                        <td style={{ fontSize: '.74rem' }}>{donde(l)}</td>
                         <td style={{ fontSize: '.72rem', color: 'var(--acento)' }}>{l.reservado_para}</td>
                         <td className="num mono">{cifra(l.kg_disponibles)} kg</td>
                         <td className="num mono">{cifra(l.bultos_disponibles)}</td>
                         <td>
                           <button type="button" className="btn btn-sutil btn-chico" onClick={() => elegir(l)}>
-                            {elegido?.lote_id === l.lote_id ? 'Elegido' : 'Elegir'}
+                            {elegido && claveDe(elegido) === claveDe(l) ? 'Elegido' : 'Elegir'}
                           </button>
                         </td>
                       </tr>
@@ -342,48 +479,79 @@ export function CargarLotes({
 
           <div className="cargar-grupo">
             <div>
-              <strong>Otro stock libre en la bodega</strong>
+              <strong>Stock libre · {cifra(libres.length)} pallet{libres.length === 1 ? '' : 's'} · {cifra(kgFiltrados / 1000, 2)} TM</strong>
               <span>
-                Sin apartar y sin bloqueo de calidad, del <b>más antiguo al más nuevo</b>. Sirve
-                para completar el contenedor.
+                Sin apartar y sin bloqueo de calidad, de todos los almacenes, del <b>más antiguo al
+                más nuevo</b>. Marque los que salen enteros y cárguelos de una vez, o elija uno para
+                cargar solo una parte.
               </span>
             </div>
+            {marcadosLista.length > 0 && (
+              <button type="button" className="btn btn-primario btn-chico"
+                      onClick={() => agregarVarios(marcadosLista)} disabled={guardando}>
+                <Icono nombre="packing" tamano={14} />
+                {guardando ? 'Cargando…'
+                  : `Cargar ${marcadosLista.length} marcado${marcadosLista.length === 1 ? '' : 's'} · ${cifra(kgMarcados / 1000, 2)} TM`}
+              </button>
+            )}
           </div>
 
           {libres.length === 0 ? (
             <p className="cargar-vacio">
-              No queda stock libre en esa bodega: o está todo apartado para otros pedidos, o
-              bloqueado por calidad, o ya está en este contenedor.
+              {libresTodos.length === 0
+                ? 'No queda stock libre: o está todo apartado para otros pedidos, o bloqueado por calidad, o ya está en este contenedor.'
+                : 'Ningún pallet libre con esos filtros. Pruebe con «Todas las familias» u otro almacén, o limpie el buscador.'}
             </p>
           ) : (
             <div className="tabla-envoltorio">
-              <table className="datos">
+              <table className="datos" data-cuadro="stock-libre">
                 <thead>
                   <tr>
-                    <th>Pallet</th><th>Producto</th>
+                    <th style={{ width: '2rem' }}>
+                      <input type="checkbox" aria-label="Marcar todos los de la lista"
+                             checked={todosVistosMarcados} onChange={marcarVistos} />
+                    </th>
+                    <th>Pallet</th><th>Producto</th><th>Almacén</th>
                     <th className="num">Meses</th><th className="num">Disponible</th>
                     <th className="num">Bultos</th><th></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {libres.map((l) => (
-                    <tr key={l.lote_id} data-elegido={elegido?.lote_id === l.lote_id ? 'si' : 'no'}>
-                      <td className="mono">{l.codigo_pallet}</td>
-                      <td style={{ fontSize: '.76rem' }}>{l.producto}</td>
-                      <td className="num" style={{ color: l.meses >= 12 ? 'var(--atencion)' : undefined }}>
-                        {cifra(l.meses, 1)}
-                      </td>
-                      <td className="num mono">{cifra(l.kg_disponibles)} kg</td>
-                      <td className="num mono">{cifra(l.bultos_disponibles)}</td>
-                      <td>
-                        <button type="button" className="btn btn-sutil btn-chico" onClick={() => elegir(l)}>
-                          {elegido?.lote_id === l.lote_id ? 'Elegido' : 'Elegir'}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {libresVistos.map((l) => {
+                    const k = claveDe(l);
+                    return (
+                      <tr key={k} data-elegido={(elegido && claveDe(elegido) === k) || marcados.has(k) ? 'si' : 'no'}>
+                        <td>
+                          <input type="checkbox" aria-label={`Marcar ${l.codigo_pallet}`}
+                                 checked={marcados.has(k)} onChange={() => marcar(l)} />
+                        </td>
+                        <td className="mono">{l.codigo_pallet}</td>
+                        <td style={{ fontSize: '.76rem' }}>{l.producto}</td>
+                        <td style={{ fontSize: '.74rem', whiteSpace: 'nowrap' }}>
+                          {donde(l)}
+                          {deOtraBodega(l) && <span className="cargar-otra" title="No es la bodega del embarque">otra bodega</span>}
+                        </td>
+                        <td className="num" style={{ color: l.meses >= 12 ? 'var(--atencion)' : undefined }}>
+                          {cifra(l.meses, 1)}
+                        </td>
+                        <td className="num mono">{cifra(l.kg_disponibles)} kg</td>
+                        <td className="num mono">{cifra(l.bultos_disponibles)}</td>
+                        <td>
+                          <button type="button" className="btn btn-sutil btn-chico" onClick={() => elegir(l)}>
+                            {elegido && claveDe(elegido) === k ? 'Elegido' : 'Elegir'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
+              {libres.length > TOPE_FILAS && (
+                <p className="cargar-pista">
+                  Se muestran los {TOPE_FILAS} más antiguos de {cifra(libres.length)}. Escriba el número
+                  del pallet o use los filtros para llegar al que busca.
+                </p>
+              )}
             </div>
           )}
 
@@ -395,7 +563,7 @@ export function CargarLotes({
                        value={bultos} onChange={(e) => setBultos(Number(e.target.value))} />
                 <small>
                   Hasta {cifra(elegido.bultos_disponibles)} · son{' '}
-                  {cifra(bultos * elegido.kg_por_bulto, 1)} kg
+                  {cifra(bultos * elegido.kg_por_bulto, 1)} kg · sale de {donde(elegido)}
                 </small>
               </label>
               {parcial && (
