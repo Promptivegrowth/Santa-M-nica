@@ -34,6 +34,7 @@ import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servi
 import { PUEDEN_PACKING, mensajeNoPuede, mensajeDeBase } from '@/lib/permisosLogistica';
 import { normalizarNumeroPacking, problemaNumeroPacking } from '@/lib/numeroPacking';
 import { traerTodo } from '@/lib/traerTodo';
+import { numeroDePallet } from '@/lib/palletPartes';
 
 export type Resultado =
   | { ok: true; mensaje: string }
@@ -294,6 +295,13 @@ export type LoteCargable = {
   operador: string;
   /** «Cámara 01»…, o vacío si el almacén no lleva cámaras. */
   camara: string;
+  sku_presentacion_id: number;
+  /**
+   * Dany 28/11: un pallet armado en varias fechas (NU J06 26 30949 + NU J07 26
+   * 30949) es uno solo en la cámara. Si lo es, aquí van sus partes —un lote
+   * cada una, de la más antigua a la más nueva— y la fila suma todas.
+   */
+  partes?: LoteCargable[];
 };
 
 export type Cargables = {
@@ -455,6 +463,7 @@ export async function lotesCargables(packingId: number): Promise<Cargables> {
         reservado_para: `${ped?.numero_proforma ?? '—'} · ${cli?.razon_social ?? ''}`.trim(),
         almacen_id: almacenId,
         ...dondeEsta(almacenId, camaraDeExistencia.get(k) ?? null),
+        sku_presentacion_id: Number(lote?.sku_presentacion_id),
       });
     }
   }
@@ -486,11 +495,46 @@ export async function lotesCargables(packingId: number): Promise<Cargables> {
         reservado_para: null,
         almacen_id: Number(s.almacen_id),
         ...dondeEsta(Number(s.almacen_id), s.camara_id),
+        sku_presentacion_id: Number(s.sku_presentacion_id),
       };
     })
     .filter((l) => l.bultos_disponibles > 0);
 
-  return { lotes: [...apartadosLista, ...libres], familiasDelEmbarque, almacenEmbarque, variosAlmacenes };
+  return { lotes: juntarPartes([...apartadosLista, ...libres]), familiasDelEmbarque, almacenEmbarque, variosAlmacenes };
+}
+
+/**
+ * Las partes de un mismo pallet (mismo número, producto y almacén; ver
+ * numeroDePallet) se ofrecen como UNA fila: bultos y kilos suman, el código
+ * y la fecha son los de la parte más antigua, y los meses también (no se
+ * esconde la edad de lo más viejo). Lo apartado no se junta con lo libre.
+ */
+function juntarPartes(lista: LoteCargable[]): LoteCargable[] {
+  const grupos = new Map<string, LoteCargable[]>();
+  const salida: (LoteCargable | LoteCargable[])[] = [];
+  for (const l of lista) {
+    const n = numeroDePallet(l.codigo_pallet);
+    if (!n) { salida.push(l); continue; }
+    const k = `${n}|${l.sku_presentacion_id}|${l.almacen_id}|${l.reservado_para ?? ''}`;
+    const g = grupos.get(k);
+    if (g) { g.push(l); continue; }
+    //  El grupo ocupa el sitio de su primera parte: el orden de la lista se respeta.
+    const nuevo = [l];
+    grupos.set(k, nuevo);
+    salida.push(nuevo);
+  }
+  return salida.map((x): LoteCargable => {
+    if (!Array.isArray(x)) return x;
+    if (x.length === 1) return x[0];
+    const partes = [...x].sort((a, b) => a.fecha_produccion.localeCompare(b.fecha_produccion) || a.lote_id - b.lote_id);
+    return {
+      ...partes[0],
+      meses: Math.max(...partes.map((p) => p.meses)),
+      bultos_disponibles: partes.reduce((s, p) => s + p.bultos_disponibles, 0),
+      kg_disponibles: partes.reduce((s, p) => s + p.kg_disponibles, 0),
+      partes,
+    };
+  });
 }
 
 export async function agregarLoteAlPacking(

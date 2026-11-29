@@ -1236,6 +1236,11 @@ table.datos thead th small {
   font-size: .64rem; font-weight: 600;
   color: var(--atencion); background: var(--atencion-suave);
 }
+/* Las partes de un pallet armado en varias fechas, debajo de su código (Dany, 28/11). */
+.cargar-partes {
+  display: flex; flex-direction: column; margin-block-start: .15rem;
+  font-size: .66rem; color: var(--tinta-3);
+}
 @media (max-width: 640px) {
   .cargar-filtros .filtro-campo { flex: 1 1 100%; }
   .cargar-filtros .campo { min-width: 0; width: 100%; }

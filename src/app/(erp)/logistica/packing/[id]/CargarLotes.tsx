@@ -30,6 +30,7 @@ import {
   type LoteCargable, type Cargables,
 } from '../acciones';
 import { dividirPallet } from '@/app/(erp)/almacenes/lotes/acciones';
+import { numeroDePallet } from '@/lib/palletPartes';
 
 const cifra = (n: number, d = 0) =>
   n.toLocaleString('es-PE', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -69,6 +70,24 @@ export type PalletCargado = {
   /** Si Calidad lo bloqueó después de cargarlo, por qué. */
   bloqueo: string | null;
 };
+
+const fechaCorta = (iso: string) => iso.slice(0, 10).split('-').reverse().slice(0, 2).join('/');
+
+/** El código del pallet y, si se armó en varias fechas, cada parte debajo (Dany, 28/11). */
+function CeldaPallet({ l }: { l: LoteCargable }) {
+  return (
+    <td className="mono">
+      {l.codigo_pallet}
+      {l.partes && (
+        <span className="cargar-partes" title="Pallet armado en varias fechas: se carga entero, con todas sus partes">
+          {l.partes.map((p) => (
+            <span key={p.lote_id}>{p.codigo_pallet} · {cifra(p.bultos_disponibles)} b · {fechaCorta(p.fecha_produccion)}</span>
+          ))}
+        </span>
+      )}
+    </td>
+  );
+}
 
 /** Un fallo de red no rompe la pantalla: vuelve como un resultado más (accionSegura). */
 const conRed = <T,>(f: () => Promise<T>) => accionSegura(f);
@@ -138,6 +157,7 @@ export function CargarLotes({
     if (!elegido) return;
     setAviso(null);
     const kg = bultos * elegido.kg_por_bulto;
+    if (elegido.partes) { agregarPartes(elegido, bultos); return; }
     iniciarGuardado(async () => {
       /* Reunión del 12/11 · Dany divide «en pleno despacho»: si sale solo una
          parte del pallet, esos sacos se arman en un pallet NUEVO con su
@@ -166,10 +186,42 @@ export function CargarLotes({
     });
   }
 
-  function quitar(loteId: number) {
+  /**
+   * Un pallet armado en varias fechas (Dany, 28/11): cada parte es un lote y
+   * entra al contenedor como tal. Si sale solo una parte del pallet, se toma
+   * de la parte más antigua primero (FIFO).
+   */
+  function agregarPartes(l: LoteCargable, cuantos: number) {
+    iniciarGuardado(async () => {
+      let resta = cuantos;
+      const fallos: string[] = [];
+      for (const p of l.partes ?? [l]) {
+        if (resta <= 0) break;
+        const b = Math.min(resta, p.bultos_disponibles);
+        const kg = b === p.bultos_disponibles ? p.kg_disponibles : b * p.kg_por_bulto;
+        const r = await conRed(() => agregarLoteAlPacking(packingId, p.lote_id, b, kg, p.almacen_id));
+        if (!r.ok) { fallos.push(`${p.codigo_pallet}: ${r.mensaje}`); break; }
+        resta -= b;
+      }
+      const cargados = cuantos - resta;
+      setAviso(fallos.length
+        ? { tipo: 'mal', texto: `${cargados > 0 ? `Se cargaron ${cifra(cargados)} bultos de ${l.codigo_pallet}. ` : ''}No se pudo con ${fallos.join(' · ')}` }
+        : { tipo: 'ok', texto: `${l.codigo_pallet}: ${cifra(cargados)} bultos al contenedor (sus ${l.partes?.length ?? 1} fechas). Ahora repártalos en el plano de estiba.` });
+      setElegido(null);
+      router.refresh();
+      await recargar();
+    });
+  }
+
+  /** Quita del contenedor uno o varios lotes (las partes de un mismo pallet). */
+  function quitar(...lotes: number[]) {
     setAviso(null);
     iniciarGuardado(async () => {
-      const r = await conRed(() => quitarLoteDelPacking(packingId, loteId));
+      let r: { ok: boolean; mensaje: string } = { ok: false, mensaje: '' };
+      for (const loteId of lotes) {
+        r = await conRed(() => quitarLoteDelPacking(packingId, loteId));
+        if (!r.ok) break;
+      }
       setAviso({ tipo: r.ok ? 'ok' : 'mal', texto: r.mensaje });
       if (r.ok) {
         router.refresh();
@@ -190,13 +242,19 @@ export function CargarLotes({
     iniciarGuardado(async () => {
       let bien = 0;
       const fallos: string[] = [];
-      for (const l of lista) {
-        const r = await conRed(() => agregarLoteAlPacking(
-          packingId, l.lote_id, l.bultos_disponibles, l.kg_disponibles, l.almacen_id
-        ));
-        if (r.ok) bien += 1;
-        else fallos.push(`${l.codigo_pallet}: ${r.mensaje}`);
-        if ('sinConexion' in r) break;
+      fuera: for (const l of lista) {
+        //  Un pallet armado en varias fechas entra con todas sus partes.
+        for (const p of l.partes ?? [l]) {
+          const r = await conRed(() => agregarLoteAlPacking(
+            packingId, p.lote_id, p.bultos_disponibles, p.kg_disponibles, p.almacen_id
+          ));
+          if (!r.ok) {
+            fallos.push(`${p.codigo_pallet}: ${r.mensaje}`);
+            if ('sinConexion' in r) break fuera;
+            continue fuera;
+          }
+        }
+        bien += 1;
       }
       setAviso({
         tipo: bien > 0 ? 'ok' : 'mal',
@@ -231,7 +289,7 @@ export function CargarLotes({
     return (l: LoteCargable) =>
       (!operador || l.operador === operador) &&
       (!camara || l.camara === camara) &&
-      (!texto || plano(`${l.codigo_pallet} ${l.producto} ${l.reservado_para ?? ''}`).includes(texto));
+      (!texto || plano(`${(l.partes ?? [l]).map((p) => p.codigo_pallet).join(' ')} ${l.producto} ${l.reservado_para ?? ''}`).includes(texto));
   }, [operador, camara, busca]);
   const pasaFamilia = (l: LoteCargable) =>
     familia === '' || (familia === DEL_PEDIDO ? familiasPedido.includes(l.familia) : l.familia === familia);
@@ -284,6 +342,24 @@ export function CargarLotes({
   const conDiferencias = despachado && cargados.some((l) => l.motivo);
   /* La columna de almacén solo si el contenedor lleva pallets de más de uno. */
   const variosAlmacenes = new Set(cargados.map((l) => l.almacen)).size > 1;
+  /* Las partes de un mismo pallet (Dany, 28/11) se ven como una fila, mientras
+     se carga; despachado, cada lote con lo que salió de él. */
+  const filasCargadas = (() => {
+    const grupos: PalletCargado[][] = [];
+    const porClave = new Map<string, PalletCargado[]>();
+    for (const l of cargados) {
+      const n = despachado || l.bloqueo ? null : numeroDePallet(l.pallet);
+      const g = n ? porClave.get(`${n}|${l.producto}|${l.almacen}`) : undefined;
+      if (g) { g.push(l); continue; }
+      grupos.push([l]);
+      if (n) porClave.set(`${n}|${l.producto}|${l.almacen}`, grupos[grupos.length - 1]);
+    }
+    return grupos.map((g): PalletCargado & { partes?: PalletCargado[] } => {
+      if (g.length === 1) return g[0];
+      const suma = (c: 'bultos' | 'peso' | 'bultos_cargados' | 'peso_cargado') => g.reduce((s, p) => s + p[c], 0);
+      return { ...g[0], bultos: suma('bultos'), peso: suma('peso'), bultos_cargados: suma('bultos_cargados'), peso_cargado: suma('peso_cargado'), partes: g };
+    });
+  })();
 
   return (
     <div className="cargar">
@@ -334,11 +410,16 @@ export function CargarLotes({
               </tr>
             </thead>
             <tbody>
-              {cargados.map((l) => (
+              {filasCargadas.map((l) => (
                 <tr key={l.lote_id} data-lote={l.lote_id} data-bloqueado={l.bloqueo ? 'si' : 'no'}
                     data-diferencia={l.motivo ? 'si' : 'no'}>
                   <td className="mono">
                     {l.pallet}
+                    {l.partes && (
+                      <span className="cargar-partes" title="Pallet armado en varias fechas">
+                        {l.partes.map((p) => <span key={p.lote_id}>{p.pallet} · {cifra(p.bultos)} b</span>)}
+                      </span>
+                    )}
                     {l.bloqueo && (
                       <span className="marca-bloqueo" title={`Bloqueado por Calidad: ${l.bloqueo}. No puede salir.`}>
                         Bloqueado por Calidad
@@ -372,7 +453,7 @@ export function CargarLotes({
                   {puede && (
                     <td>
                       <button type="button" className="btn btn-sutil btn-chico"
-                              onClick={() => quitar(l.lote_id)} disabled={guardando}>
+                              onClick={() => quitar(...(l.partes ?? [l]).map((p) => p.lote_id))} disabled={guardando}>
                         Quitar
                       </button>
                     </td>
@@ -469,7 +550,7 @@ export function CargarLotes({
                   <tbody>
                     {apartados.map((l) => (
                       <tr key={claveDe(l)} data-elegido={elegido && claveDe(elegido) === claveDe(l) ? 'si' : 'no'}>
-                        <td className="mono">{l.codigo_pallet}</td>
+                        <CeldaPallet l={l} />
                         <td style={{ fontSize: '.76rem' }}>{l.producto}</td>
                         <td style={{ fontSize: '.74rem' }}>
                           {donde(l)}
@@ -541,7 +622,7 @@ export function CargarLotes({
                           <input type="checkbox" aria-label={`Marcar ${l.codigo_pallet}`}
                                  checked={marcados.has(k)} onChange={() => marcar(l)} disabled={!cargable(l)} />
                         </td>
-                        <td className="mono">{l.codigo_pallet}</td>
+                        <CeldaPallet l={l} />
                         <td style={{ fontSize: '.76rem' }}>{l.producto}</td>
                         <td style={{ fontSize: '.74rem', whiteSpace: 'nowrap' }}>
                           {donde(l)}
@@ -589,7 +670,15 @@ export function CargarLotes({
                   {cifra(bultos * elegido.kg_por_bulto, 1)} kg · sale de {donde(elegido)}
                 </small>
               </label>
-              {parcial && (
+              {elegido.partes && (
+                <small className="form-campo" style={{ maxWidth: '26rem' }} data-bloque="pallet-en-partes">
+                  Pallet armado en {elegido.partes.length} fechas
+                  ({elegido.partes.map((p) => `${cifra(p.bultos_disponibles)} b del ${fechaCorta(p.fecha_produccion)}`).join(' + ')}):
+                  entra al contenedor con todas sus partes.
+                  {parcial && ' Si sale solo una parte, se toma primero de la fecha más antigua y lo demás queda como saldo con su mismo número.'}
+                </small>
+              )}
+              {parcial && !elegido.partes && (
                 <div className="form-campo" data-bloque="dividir-al-cargar" style={{ maxWidth: '26rem' }}>
                   <label style={{ display: 'inline-flex', gap: '.4rem', alignItems: 'center' }}>
                     <input type="checkbox" name="dividir" checked={dividir} onChange={(e) => setDividir(e.target.checked)} />
@@ -613,9 +702,9 @@ export function CargarLotes({
               )}
               <div className="acciones-fila">
                 <button type="button" className="btn btn-primario" onClick={agregar}
-                        disabled={guardando || !(bultos > 0) || (parcial && dividir && codigoNuevo.trim().length < 3)}>
+                        disabled={guardando || !(bultos > 0) || (parcial && dividir && !elegido.partes && codigoNuevo.trim().length < 3)}>
                   <Icono nombre="guardar" tamano={15} />
-                  {guardando ? 'Agregando…' : parcial && dividir ? 'Dividir y agregar al contenedor' : 'Agregar al contenedor'}
+                  {guardando ? 'Agregando…' : parcial && dividir && !elegido.partes ? 'Dividir y agregar al contenedor' : 'Agregar al contenedor'}
                 </button>
                 <button type="button" className="btn btn-sutil" onClick={() => setElegido(null)}>
                   Cancelar
