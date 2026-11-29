@@ -324,7 +324,15 @@ export function CargarLotes({
 
   const marcadosLista = libresTodos.filter((l) => marcados.has(claveDe(l)));
   const kgMarcados = marcadosLista.reduce((s, l) => s + l.kg_disponibles, 0);
-  const vistosCargables = libresVistos.filter((l) => !!datos && (datos.variosAlmacenes || l.almacen_id === datos.almacenEmbarque));
+
+  /** Dónde está, como lo dice Dany: «Santa Mónica · Cámara 02», «Freeko». */
+  const donde = (l: LoteCargable) => (l.camara ? `${l.operador} · ${l.camara}` : l.operador);
+  /* Otra cámara de Santa Mónica NO es otra bodega (Dany, 28/11). */
+  const deOtraBodega = (l: LoteCargable) => !!datos && !datos.bodegasEmbarque.includes(l.almacen_id);
+  /* Sin la 095 en la base, lo de otra bodega se ve pero pide traslado antes. */
+  const cargable = (l: LoteCargable) => !!datos && (datos.variosAlmacenes || !deOtraBodega(l));
+
+  const vistosCargables = libresVistos.filter((l) => cargable(l));
   const todosVistosMarcados = vistosCargables.length > 0 && vistosCargables.every((l) => marcados.has(claveDe(l)));
 
   function marcar(l: LoteCargable) {
@@ -350,11 +358,6 @@ export function CargarLotes({
   }
   const conFiltros = operador || camara || busca || familia !== (familiasPedido.length ? DEL_PEDIDO : '');
 
-  /** Dónde está, como lo dice Dany: «Santa Mónica · Cámara 02», «Freeko». */
-  const donde = (l: LoteCargable) => (l.camara ? `${l.operador} · ${l.camara}` : l.operador);
-  const deOtraBodega = (l: LoteCargable) => !!datos && l.almacen_id !== datos.almacenEmbarque;
-  /* Sin la 095 en la base, lo de otra bodega se ve pero pide traslado antes. */
-  const cargable = (l: LoteCargable) => !!datos && (datos.variosAlmacenes || !deOtraBodega(l));
 
   const totalBultos = cargados.reduce((s, l) => s + l.bultos, 0);
   const totalKg = cargados.reduce((s, l) => s + l.peso, 0);
@@ -531,9 +534,9 @@ export function CargarLotes({
 
           {datos && !datos.variosAlmacenes && (
             <p className="cargar-pista" data-bloque="aviso-otra-bodega">
-              Se ve el stock de todos los almacenes. Los pallets que están en <b>otra bodega</b> que la del
-              embarque se cargan después de trasladarlos (Almacenes › Traslados); los de la bodega del
-              embarque se cargan directo.
+              Se ve el stock de todos los almacenes. Los de la bodega del embarque se cargan directo (si sale de
+              Santa Mónica, de cualquiera de sus tres cámaras). Los que están en <b>otra bodega</b> se cargan
+              después de trasladarlos (Almacenes › Traslados).
             </p>
           )}
 
@@ -577,7 +580,15 @@ export function CargarLotes({
                           {deOtraBodega(l) && <span className="cargar-otra" title="No es la bodega del embarque">otra bodega</span>}
                         </td>
                         <td style={{ fontSize: '.72rem', color: 'var(--acento)' }}>{l.reservado_para}</td>
-                        <td className="num mono">{cifra(l.kg_disponibles)} kg</td>
+                        <td className="num mono">
+                          {cifra(l.kg_disponibles)} kg
+                          {l.kg_apartado !== undefined && l.kg_apartado < l.kg_disponibles - 0.5 && (
+                            <small style={{ display: 'block', fontSize: '.66rem', color: 'var(--tinta-3)' }}
+                                   title="El pallet se carga entero: lo apartado para este pedido y lo libre del mismo pallet">
+                              {cifra(l.kg_apartado)} apartados + {cifra(l.kg_disponibles - l.kg_apartado)} libres
+                            </small>
+                          )}
+                        </td>
                         <td className="num mono">{cifra(l.bultos_disponibles)}</td>
                         <td>
                           {cargable(l) ? (

@@ -18,6 +18,7 @@
  */
 import type { crearClienteServidor } from '@/lib/supabase/servidor';
 import { traerTodo } from '@/lib/traerTodo';
+import { lugarDe } from '@/lib/bodegasSalida';
 
 type Cliente = Awaited<ReturnType<typeof crearClienteServidor>>;
 const uno = <T = Record<string, unknown>>(v: unknown) => (Array.isArray(v) ? v[0] : v) as T | undefined;
@@ -76,7 +77,7 @@ export type Despacho = {
 };
 
 const CAMPOS =
-  'id, numero, fecha_salida, observaciones, almacenes(nombre), encargado:usuarios!despachos_encargado_id_fkey(nombre), ' +
+  'id, numero, fecha_salida, observaciones, almacenes(nombre, operador), encargado:usuarios!despachos_encargado_id_fkey(nombre), ' +
   'packing_lists(id, codigo, contenedor, precinto, guia_remision, dam, turno, fecha_carga, hora_inicio, hora_fin, ' +
   'supervisor:usuarios!packing_lists_supervisor_id_fkey(nombre), ' +
   'embarques(id, numero, booking, naviera, tipo_despacho, destinos(puerto, pais), transportistas(razon_social), vehiculos(placa), conductores(nombre)))';
@@ -159,7 +160,7 @@ export async function cargarDespachos(supabase: Cliente, opciones: { ids?: numbe
       naviera: (emb?.naviera as string) ?? null,
       tipo_despacho: (emb?.tipo_despacho as string) ?? null,
       destino: dst?.puerto ? `${dst.puerto}${dst.pais ? `, ${dst.pais}` : ''}` : null,
-      almacen: (uno(d.almacenes)?.nombre as string) ?? null,
+      almacen: uno(d.almacenes) ? lugarDe({ nombre: String(uno(d.almacenes)?.nombre ?? ''), operador: (uno(d.almacenes)?.operador as string) ?? null }) : null,
       encargado: (uno(d.encargado)?.nombre as string) ?? null,
       transportista: (uno(emb?.transportistas)?.razon_social as string) ?? null,
       placa: (uno(emb?.vehiculos)?.placa as string) ?? null,

@@ -22,6 +22,7 @@ import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servi
 import { mensajeNoPuede, mensajeDeBase } from '@/lib/permisosLogistica';
 import { normalizarNumeroPacking, problemaNumeroPacking, semanaIso } from '@/lib/numeroPacking';
 import { packingVariosAlmacenes } from '../packing/acciones';
+import { cargarSalidas } from '@/lib/bodegasSalidaServidor';
 
 export type Resultado =
   | { ok: true; id: number; numero: string; mensaje: string }
@@ -249,6 +250,8 @@ export async function crearEmbarque(d: DatosEmbarque): Promise<Resultado> {
   }
 
   const supabase = await crearClienteServidor();
+  //  «Santa Mónica» es un solo lugar de salida (Dany, 28/11): se guarda su representante.
+  d = { ...d, almacen_id: (await cargarSalidas(supabase)).representante(Number(d.almacen_id)) };
 
   //  Fecha, destino y vehículo: las mismas reglas que al editarlo.
   const malCabecera = await validarCabecera(supabase, d);
@@ -480,7 +483,7 @@ export async function crearPacking(d: DatosPackingNuevo): Promise<Resultado> {
     const { data: reservas } = await supabase
       .from('reservas')
       .select('lote_id, bultos, peso_neto_kg, pedido_linea_id, sku_reservado_id, pedido_lineas!inner(pedido_id)')
-      .eq('almacen_id', Number(emb2?.almacen_id))
+      .in('almacen_id', (await cargarSalidas(supabase)).grupo(Number(emb2?.almacen_id)))
       .in('estado', ['activa', 'en_preparacion'])
       .in('pedido_lineas.pedido_id', idsPedidos)
       .order('lote_id');
@@ -840,7 +843,10 @@ export async function editarEmbarque(id: number, d: DatosEdicionEmbarque): Promi
 
   /* ---- El almacén de salida ---- */
   const almacenAntes = Number(e.almacen_id);
-  const almacenNuevo = !despachado && d.almacen_id ? Number(d.almacen_id) : almacenAntes;
+  const salidas = await cargarSalidas(supabase);
+  //  Elegir «Santa Mónica» en un embarque que ya sale de una de sus cámaras no cambia nada (Dany, 28/11).
+  const almacenNuevo = !despachado && d.almacen_id && !salidas.mismoLugar(Number(d.almacen_id), almacenAntes)
+    ? salidas.representante(Number(d.almacen_id)) : almacenAntes;
   const nombresAlmacen = new Map<number, string>();
   if (almacenNuevo !== almacenAntes) {
     const { data: alms } = await supabase.from('almacenes').select('id, nombre, activo').in('id', [almacenAntes, almacenNuevo]);
@@ -977,7 +983,7 @@ export async function agregarPedidosAEmbarque(
   //  Tiene que haber algo apartado en ESTA bodega: si no, no hay qué cargar aquí.
   const { data: apartado } = await supabase
     .from('reservas').select('pedido_lineas!inner(pedido_id)')
-    .eq('almacen_id', Number(e.almacen_id)).in('estado', ['activa', 'en_preparacion'])
+    .in('almacen_id', (await cargarSalidas(supabase)).grupo(Number(e.almacen_id))).in('estado', ['activa', 'en_preparacion'])
     .in('pedido_lineas.pedido_id', ids);
   const conStock = new Set((apartado ?? []).map((r) => Number((Array.isArray(r.pedido_lineas) ? r.pedido_lineas[0] : r.pedido_lineas)?.pedido_id)));
   const sinStock = ids.filter((p) => !conStock.has(p));
@@ -1069,7 +1075,8 @@ export async function pedidosParaAgregar(embarqueId: number): Promise<PedidoEmba
     supabase.from('embarque_pedidos').select('pedido_id').eq('embarque_id', embarqueId),
   ]);
   if (!e) return [];
-  const almacen = Number(e.almacen_id);
+  //  Las bodegas de los pedidos llegan por lugar de salida (Santa Mónica = sus cámaras).
+  const almacen = (await cargarSalidas(supabase)).representante(Number(e.almacen_id));
   const yaDentro = new Set((dentro ?? []).map((x) => Number(x.pedido_id)));
   const todos = await pedidosParaEmbarcar(almacen);
   return todos.filter((p) => !yaDentro.has(p.id) && p.bodegas.some((b) => b.almacen_id === almacen && b.kg > 0));
@@ -1135,6 +1142,8 @@ export async function lineasParaEmbarcar(pedidoIds: number[]): Promise<LineaEmba
   ]);
   const progDe = new Map((prog ?? []).map((x) => [Number(x.pedido_linea_id), x]));
   const uno1 = <T,>(v: unknown) => (Array.isArray(v) ? v[0] : v) as T | undefined;
+  //  Por lugar de salida: lo de Cámara 01, 02 y 03 es «Santa Mónica» (Dany, 28/11).
+  const salidas = await cargarSalidas(supabase);
 
   const filas: LineaEmbarcable[] = [];
   for (const l of lineas ?? []) {
@@ -1158,7 +1167,8 @@ export async function lineasParaEmbarcar(pedidoIds: number[]): Promise<LineaEmba
         kg: 0, bodegas: new Map<number, number>(),
       };
       g.kg += Number(r.peso_neto_kg ?? 0);
-      g.bodegas.set(Number(r.almacen_id), (g.bodegas.get(Number(r.almacen_id)) ?? 0) + Number(r.peso_neto_kg ?? 0));
+      const lugar = salidas.representante(Number(r.almacen_id));
+      g.bodegas.set(lugar, (g.bodegas.get(lugar) ?? 0) + Number(r.peso_neto_kg ?? 0));
       porSku.set(id, g);
     }
     if (porSku.size === 0) {
@@ -1237,15 +1247,16 @@ export async function pedidosParaEmbarcar(almacenId: number): Promise<PedidoEmba
         .in('pedido_lineas.pedido_id', ids)
     : { data: [] };
 
+  //  Por lugar de salida: lo de Cámara 01, 02 y 03 es «Santa Mónica» (Dany, 28/11).
+  const salidas = await cargarSalidas(supabase);
   const porPedido = new Map<number, Map<number, { nombre: string; kg: number }>>();
   for (const r of reservas ?? []) {
     const pl = Array.isArray(r.pedido_lineas) ? r.pedido_lineas[0] : r.pedido_lineas;
-    const alm = Array.isArray(r.almacenes) ? r.almacenes[0] : r.almacenes;
     const pedidoId = Number(pl?.pedido_id);
-    const almacen = Number(r.almacen_id);
+    const almacen = salidas.representante(Number(r.almacen_id));
     if (!porPedido.has(pedidoId)) porPedido.set(pedidoId, new Map());
     const mapa = porPedido.get(pedidoId)!;
-    const previo = mapa.get(almacen) ?? { nombre: String(alm?.nombre ?? '—'), kg: 0 };
+    const previo = mapa.get(almacen) ?? { nombre: salidas.nombre(almacen), kg: 0 };
     previo.kg += Number(r.peso_neto_kg ?? 0);
     mapa.set(almacen, previo);
   }

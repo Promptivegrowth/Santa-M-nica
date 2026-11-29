@@ -41,6 +41,7 @@ import { RestriccionPeso } from './RestriccionPeso';
 import { SacosAlternativos } from './SacosAlternativos';
 import { leerSacosAlternativos } from '@/lib/sacosAlternativos';
 import { uno, campo } from '@/lib/relaciones';
+import { lugarDe } from '@/lib/bodegasSalida';
 import { BotonFacturar } from './Facturar';
 import { CicloPedido } from './CicloPedido';
 import { EliminarPedido } from './EliminarPedido';
@@ -294,7 +295,7 @@ async function CuerpoPedido({
       .eq('pedido_lineas.pedido_id', pedidoId).order('creado_en', { ascending: false }),
     supabase
       .from('embarque_pedidos')
-      .select('embarques(id, numero, fecha_programada, estado, booking, naviera, almacenes(nombre), destinos(puerto, pais))')
+      .select('embarques(id, numero, fecha_programada, estado, booking, naviera, almacenes(nombre, operador), destinos(puerto, pais))')
       .eq('pedido_id', pedidoId),
     supabase
       .from('facturas')
@@ -998,7 +999,7 @@ async function CuerpoPedido({
                           )}
                         </td>
                         <td className="mono">{fecha(emb.fecha_programada as string)}</td>
-                        <td>{campo(emb.almacenes, 'nombre')}</td>
+                        <td>{lugarDe({ nombre: campo(emb.almacenes, 'nombre'), operador: campo(emb.almacenes, 'operador', '') || null })}</td>
                         <td>{campo(emb.destinos, 'puerto')}</td>
                         <td className="mono">{(emb.booking as string) ?? '—'}</td>
                         <td>{(emb.naviera as string) ?? '—'}</td>

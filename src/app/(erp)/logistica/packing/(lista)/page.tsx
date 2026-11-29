@@ -16,6 +16,7 @@ import { AccionesLista } from '@/components/ui/Acciones';
 import { num, fecha, etiquetaEstado } from '@/lib/formato';
 import { Filtros, Paginacion } from '@/components/ui/Filtros';
 import { hoyEnLima, desplazarDias } from '@/lib/fechas';
+import { lugarDe } from '@/lib/bodegasSalida';
 
 export const metadata: Metadata = { title: 'Packing y estiba' };
 export const dynamic = 'force-dynamic';
@@ -38,7 +39,7 @@ export default async function PaginaPacking(props: PageProps<'/logistica/packing
 
   let consulta = supabase
     .from('packing_lists')
-    .select('id, codigo, contenedor, guia_remision, dam, fecha_carga, hora_inicio, hora_fin, turno, estado, filas_contenedor, sacos_por_fila, embarques(id, numero, almacenes(nombre), destinos(puerto))', { count: 'exact' })
+    .select('id, codigo, contenedor, guia_remision, dam, fecha_carga, hora_inicio, hora_fin, turno, estado, filas_contenedor, sacos_por_fila, embarques(id, numero, almacenes(nombre, operador), destinos(puerto))', { count: 'exact' })
     .order('fecha_carga', { ascending: false, nullsFirst: true })
     .order('id', { ascending: false })
     .range((pagina - 1) * POR_PAGINA, pagina * POR_PAGINA - 1);
@@ -173,7 +174,7 @@ export default async function PaginaPacking(props: PageProps<'/logistica/packing
                       </td>
                       <td className="mono">{(p.contenedor as string) ?? '—'}</td>
                       <td className="mono">{emb?.numero ?? '—'}</td>
-                      <td style={{ fontSize: '.78rem' }}>{alm?.nombre ?? '—'}</td>
+                      <td style={{ fontSize: '.78rem' }}>{alm ? lugarDe({ nombre: String(alm?.nombre ?? ''), operador: (alm?.operador as string) ?? null }) : '—'}</td>
                       <td style={{ fontSize: '.78rem' }}>{dst?.puerto ?? '—'}</td>
                       <td className="num">{fecha(p.fecha_carga as string)}</td>
                       <td>{p.turno === 'dia' ? 'Día' : 'Noche'}</td>

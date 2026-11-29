@@ -28,6 +28,7 @@ import { CabeceraPagina, RejillaKpi, Kpi, Panel } from '@/components/ui/Pagina';
 import { CalendarioEmbarques, type EmbarqueCalendario } from './Calendario';
 import { num, tm } from '@/lib/formato';
 import { uno, campo } from '@/lib/relaciones';
+import { lugarDe } from '@/lib/bodegasSalida';
 import { rolPuedeVerRuta, type Rol } from '@/lib/navegacion';
 import { semanaIso } from '@/lib/numeroPacking';
 import { cargarProgramacion, rangoDeParametros } from '@/lib/programacionDatos';
@@ -143,7 +144,7 @@ export default async function PaginaPlanificador(props: PageProps<'/logistica/pl
       // deduce los tipos de la consulta leyendo ese texto en tiempo de
       // compilación, y una suma de cadenas le impide hacerlo.
       .select(
-        'id, numero, fecha_programada, estado, booking, naviera, observaciones, semana_despacho, fecha_zarpe, operador_logistico, numero_packing, almacenes(nombre), destinos(puerto, pais), packing_lists(codigo, contenedor, estado, packing_lineas(bultos, peso_neto_kg)), embarque_pedidos(pedidos(id, numero_proforma, peso_neto_max_kg, peso_bruto_max_kg, nota_restricciones, clientes(razon_social), pedido_lineas(cantidad_tm, sku_presentaciones(skus(codigo, corte)))))'
+        'id, numero, fecha_programada, estado, booking, naviera, observaciones, semana_despacho, fecha_zarpe, operador_logistico, numero_packing, almacenes(nombre, operador), destinos(puerto, pais), packing_lists(codigo, contenedor, estado, packing_lineas(bultos, peso_neto_kg)), embarque_pedidos(pedidos(id, numero_proforma, peso_neto_max_kg, peso_bruto_max_kg, nota_restricciones, clientes(razon_social), pedido_lineas(cantidad_tm, sku_presentaciones(skus(codigo, corte)))))'
       )
       .gte('fecha_programada', desde)
       .lte('fecha_programada', hasta)
@@ -271,7 +272,8 @@ export default async function PaginaPlanificador(props: PageProps<'/logistica/pl
       numero: e.numero as string,
       dia: e.fecha_programada as string,
       estado: e.estado as string,
-      almacen: campo(e.almacenes, 'nombre'),
+      //  Santa Mónica es un solo almacén de salida, no tres cámaras (Dany, 28/11).
+      almacen: lugarDe({ nombre: campo(e.almacenes, 'nombre'), operador: campo(e.almacenes, 'operador', '') || null }),
       destino: (dst?.puerto as string) ?? 'Sin destino',
       pais: (dst?.pais as string) ?? '',
       cliente:

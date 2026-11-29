@@ -35,6 +35,7 @@ import { PUEDEN_PACKING, mensajeNoPuede, mensajeDeBase } from '@/lib/permisosLog
 import { normalizarNumeroPacking, problemaNumeroPacking } from '@/lib/numeroPacking';
 import { traerTodo } from '@/lib/traerTodo';
 import { numeroDePallet } from '@/lib/palletPartes';
+import { cargarSalidas } from '@/lib/bodegasSalidaServidor';
 
 export type Resultado =
   | { ok: true; mensaje: string }
@@ -302,6 +303,8 @@ export type LoteCargable = {
    * cada una, de la más antigua a la más nueva— y la fila suma todas.
    */
   partes?: LoteCargable[];
+  /** Si lleva lo apartado y además lo libre del mismo pallet: los kilos apartados (Dany, 28/11). */
+  kg_apartado?: number;
 };
 
 export type Cargables = {
@@ -310,6 +313,8 @@ export type Cargables = {
   familiasDelEmbarque: string[];
   /** La bodega del embarque, para avisar cuando un pallet sale de otra. */
   almacenEmbarque: number;
+  /** Las bodegas del mismo lugar que la del embarque (Santa Mónica = sus tres cámaras): se cargan directo. */
+  bodegasEmbarque: number[];
   /** Con la 095, se carga de cualquier almacén; sin ella, solo de la bodega del embarque. */
   variosAlmacenes: boolean;
 };
@@ -318,7 +323,7 @@ type InfoProducto = { texto: string; kgBulto: number; familia: string };
 
 export async function lotesCargables(packingId: number): Promise<Cargables> {
   const supabase = await crearClienteServidor();
-  const vacio: Cargables = { lotes: [], familiasDelEmbarque: [], almacenEmbarque: 0, variosAlmacenes: false };
+  const vacio: Cargables = { lotes: [], familiasDelEmbarque: [], almacenEmbarque: 0, bodegasEmbarque: [], variosAlmacenes: false };
 
   const { data: pk } = await supabase
     .from('packing_lists').select('embarque_id, embarques(almacen_id)').eq('id', packingId).maybeSingle();
@@ -469,6 +474,19 @@ export async function lotesCargables(packingId: number): Promise<Cargables> {
   }
 
   const apartadosLista = [...porLote.values()];
+  /* Dany 28/11 («aquí solo salen 14»): un pallet con una parte apartada para
+     este embarque y el resto libre se carga ENTERO. Lo libre del mismo pallet
+     se suma a la fila de lo apartado; antes no salía en ninguna lista. */
+  for (const a of apartadosLista) {
+    const libre = stock.find((s) => Number(s.lote_id) === a.lote_id && Number(s.almacen_id) === a.almacen_id && Number(s.bloqueado_kg) === 0);
+    const kgLibre = Number(libre?.disponible_kg ?? 0);
+    const bLibre = Math.floor(kgLibre / a.kg_por_bulto + 1e-6);
+    if (bLibre > 0) {
+      a.kg_apartado = a.kg_disponibles;
+      a.bultos_disponibles += bLibre;
+      a.kg_disponibles += kgLibre;
+    }
+  }
   const yaApartado = new Set(apartadosLista.map((l) => l.lote_id));
 
   /* ---- 2 · El resto del stock libre ---- */
@@ -500,14 +518,16 @@ export async function lotesCargables(packingId: number): Promise<Cargables> {
     })
     .filter((l) => l.bultos_disponibles > 0);
 
-  return { lotes: juntarPartes([...apartadosLista, ...libres]), familiasDelEmbarque, almacenEmbarque, variosAlmacenes };
+  const bodegasEmbarque = (await cargarSalidas(supabase)).grupo(almacenEmbarque);
+  return { lotes: juntarPartes([...apartadosLista, ...libres]), familiasDelEmbarque, almacenEmbarque, bodegasEmbarque, variosAlmacenes };
 }
 
 /**
  * Las partes de un mismo pallet (mismo número, producto y almacén; ver
  * numeroDePallet) se ofrecen como UNA fila: bultos y kilos suman, el código
  * y la fecha son los de la parte más antigua, y los meses también (no se
- * esconde la edad de lo más viejo). Lo apartado no se junta con lo libre.
+ * esconde la edad de lo más viejo). Si una parte está apartada para este
+ * embarque, el pallet entero va como apartado.
  */
 function juntarPartes(lista: LoteCargable[]): LoteCargable[] {
   const grupos = new Map<string, LoteCargable[]>();
@@ -515,7 +535,8 @@ function juntarPartes(lista: LoteCargable[]): LoteCargable[] {
   for (const l of lista) {
     const n = numeroDePallet(l.codigo_pallet);
     if (!n) { salida.push(l); continue; }
-    const k = `${n}|${l.sku_presentacion_id}|${l.almacen_id}|${l.reservado_para ?? ''}`;
+    //  Lo apartado para este embarque y lo libre del mismo pallet van juntos: el pallet se carga entero.
+    const k = `${n}|${l.sku_presentacion_id}|${l.almacen_id}`;
     const g = grupos.get(k);
     if (g) { g.push(l); continue; }
     //  El grupo ocupa el sitio de su primera parte: el orden de la lista se respeta.
@@ -527,8 +548,12 @@ function juntarPartes(lista: LoteCargable[]): LoteCargable[] {
     if (!Array.isArray(x)) return x;
     if (x.length === 1) return x[0];
     const partes = [...x].sort((a, b) => a.fecha_produccion.localeCompare(b.fecha_produccion) || a.lote_id - b.lote_id);
+    const apartado = partes.filter((p) => p.reservado_para);
     return {
       ...partes[0],
+      //  Si alguna parte está apartada para este embarque, el pallet va en «Apartado».
+      reservado_para: apartado[0]?.reservado_para ?? null,
+      kg_apartado: apartado.length ? apartado.reduce((s, p) => s + (p.kg_apartado ?? p.kg_disponibles), 0) : undefined,
       meses: Math.max(...partes.map((p) => p.meses)),
       bultos_disponibles: partes.reduce((s, p) => s + p.bultos_disponibles, 0),
       kg_disponibles: partes.reduce((s, p) => s + p.kg_disponibles, 0),
@@ -581,7 +606,8 @@ export async function agregarLoteAlPacking(
   const almacenEmb = Number((Array.isArray(pk?.embarques) ? pk?.embarques[0] : pk?.embarques)?.almacen_id);
   const almacen = almacenId || almacenEmb;
   const variosAlmacenes = await packingVariosAlmacenes();
-  if (almacen !== almacenEmb && !variosAlmacenes) {
+  //  Otra cámara de Santa Mónica no es otra bodega (Dany, 28/11): al despachar pasa a la del embarque.
+  if (!variosAlmacenes && !(await cargarSalidas(supabase)).mismoLugar(almacen, almacenEmb)) {
     const { data: a } = await supabase.from('almacenes').select('id, nombre').in('id', [almacen, almacenEmb]);
     const nombre = (id: number) => a?.find((x) => Number(x.id) === id)?.nombre ?? 'otra bodega';
     return {

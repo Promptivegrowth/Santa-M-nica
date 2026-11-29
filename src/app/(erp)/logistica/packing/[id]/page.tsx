@@ -35,6 +35,8 @@ import { BotonDespachar } from './Despachar';
 import { PlanoEditable } from './PlanoEditable';
 import { CargarLotes } from './CargarLotes';
 import { packingVariosAlmacenes } from '../acciones';
+import { lugarDe } from '@/lib/bodegasSalida';
+import { cargarSalidas } from '@/lib/bodegasSalidaServidor';
 import { EditarDatosPacking } from './EditarDatos';
 import { CambiarNumeroPacking } from './CambiarNumeroPacking';
 import { PUEDEN_PACKING, rolPuede } from '@/lib/permisosLogistica';
@@ -69,7 +71,7 @@ export default async function PaginaPlano(props: PageProps<'/logistica/packing/[
   const [{ data: pk }, usuarioActual] = await Promise.all([
     supabase
       .from('packing_lists')
-      .select('*, embarques(numero, booking, naviera, fecha_programada, almacenes(nombre), destinos(puerto, pais)), usuarios!packing_lists_supervisor_id_fkey(nombre)')
+      .select('*, embarques(numero, booking, naviera, fecha_programada, almacen_id, almacenes(nombre, operador), destinos(puerto, pais)), usuarios!packing_lists_supervisor_id_fkey(nombre)')
       .eq('id', packingId)
       .single(),
     obtenerUsuarioActual(),
@@ -96,7 +98,7 @@ export default async function PaginaPlano(props: PageProps<'/logistica/packing/[
          * ya pasó que se creara uno en el embarque equivocado y no hubiera
          * forma de notarlo desde esta pantalla.
          */
-        descripcion={`Embarque ${embCab?.numero ?? '—'} · contenedor ${pk.contenedor ?? 's/n'} · ${almCab?.nombre ?? ''} → ${dstCab?.puerto ?? ''}${dstCab?.pais ? ', ' + dstCab.pais : ''}`}
+        descripcion={`Embarque ${embCab?.numero ?? '—'} · contenedor ${pk.contenedor ?? 's/n'} · ${almCab ? lugarDe({ nombre: String(almCab.nombre ?? ''), operador: (almCab.operador as string) ?? null }) : ''} → ${dstCab?.puerto ?? ''}${dstCab?.pais ? ', ' + dstCab.pais : ''}`}
         volver={{ href: '/logistica/packing', texto: 'Volver a packing lists' }}
       >
         {embCab?.numero ? (
@@ -159,6 +161,26 @@ async function CuerpoPlano({ packingId, pk, puedeDespachar }: {
     for (const d of dondes ?? []) {
       const a = Array.isArray(d.almacenes) ? d.almacenes[0] : d.almacenes;
       almacenDeLote.set(Number(d.lote_id), String(a?.nombre ?? ''));
+    }
+  } else {
+    /* Sin la 095: un embarque de Santa Mónica se carga de sus tres cámaras
+       (Dany, 28/11). Se dice en cuál está cada pallet mientras no sale. */
+    const embPk = Array.isArray(pk.embarques) ? pk.embarques[0] : pk.embarques;
+    const grupo = (await cargarSalidas(supabase)).grupo(Number((embPk as Record<string, unknown> | null)?.almacen_id));
+    if (grupo.length > 1) {
+      const { data: ids } = await supabase.from('packing_lineas').select('lote_id').eq('packing_list_id', packingId);
+      const lotesPk = (ids ?? []).map((x) => Number(x.lote_id));
+      const { data: dondes } = lotesPk.length
+        ? await supabase.from('existencias').select('lote_id, bultos, almacenes(nombre)').in('lote_id', lotesPk).in('almacen_id', grupo).gt('bultos', 0)
+        : { data: [] };
+      const mayor = new Map<number, number>();
+      for (const d of dondes ?? []) {
+        const a = Array.isArray(d.almacenes) ? d.almacenes[0] : d.almacenes;
+        if (Number(d.bultos) > (mayor.get(Number(d.lote_id)) ?? 0)) {
+          mayor.set(Number(d.lote_id), Number(d.bultos));
+          almacenDeLote.set(Number(d.lote_id), String(a?.nombre ?? ''));
+        }
+      }
     }
   }
   const [{ data: lineas }, { data: celdas }, { data: supervisores }] = await Promise.all([

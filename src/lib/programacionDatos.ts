@@ -13,6 +13,7 @@
 import type { crearClienteServidor } from '@/lib/supabase/servidor';
 import { traerTodo } from '@/lib/traerTodo';
 import { semanaIso } from '@/lib/numeroPacking';
+import { lugarDe } from '@/lib/bodegasSalida';
 import type { FilaProgramacion } from '@/lib/programacion';
 
 type Cliente = Awaited<ReturnType<typeof crearClienteServidor>>;
@@ -45,7 +46,7 @@ export async function cargarProgramacion(supabase: Cliente, rango: RangoPrograma
       .from('embarques')
       .select(
         'id, numero, fecha_programada, semana_despacho, fecha_zarpe, operador_logistico, numero_packing, estado, tipo_despacho, booking, naviera, observaciones, ' +
-        'almacenes(nombre), destinos(puerto, pais), ' +
+        'almacenes(nombre, operador), destinos(puerto, pais), ' +
         'packing_lists(codigo, contenedor, estado, packing_lineas(peso_neto_kg), despachos(fecha_salida)), ' +
         'embarque_pedidos(pedidos(numero_proforma, clientes(razon_social), pedido_lineas(cantidad_tm, sku_presentaciones(skus(codigo))))), ' +
         'embarque_lineas(cantidad_kg, sale:sku_presentaciones(skus(codigo))), ' +
@@ -106,7 +107,7 @@ export async function cargarProgramacion(supabase: Cliente, rango: RangoPrograma
       booking: String(e.booking ?? ''),
       naviera: String(e.naviera ?? ''),
       operador: String(e.operador_logistico ?? ''),
-      almacen: String(uno(e.almacenes)?.nombre ?? ''),
+      almacen: uno(e.almacenes) ? lugarDe({ nombre: String(uno(e.almacenes)?.nombre ?? ''), operador: (uno(e.almacenes)?.operador as string) ?? null }) : '',
       tipo: String(e.tipo_despacho ?? ''),
       estado: String(e.estado),
       packing,

@@ -8,6 +8,7 @@ import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servi
 import { CabeceraPagina, Panel } from '@/components/ui/Pagina';
 import { FormularioEmbarque } from './FormularioEmbarque';
 import { pedidosParaEmbarcar } from '../acciones';
+import { armarSalidas } from '@/lib/bodegasSalida';
 import { PUEDEN_EMBARQUES, PUEDEN_CONSOLIDAR, mensajeNoPuede, rolPuede } from '@/lib/permisosLogistica';
 
 export const metadata: Metadata = { title: 'Nuevo embarque' };
@@ -24,7 +25,7 @@ export default async function PaginaNuevoEmbarque() {
     { data: almacenes }, { data: destinos }, { data: transportistas },
     { data: vehiculos }, { data: conductores }, { data: plPropuesto }, { data: operadores },
   ] = await Promise.all([
-    supabase.from('almacenes').select('id, nombre').eq('activo', true).order('orden').order('nombre'),
+    supabase.from('almacenes').select('id, nombre, operador').eq('activo', true).order('orden').order('nombre'),
     supabase.from('destinos').select('id, puerto, pais').eq('activo', true).order('puerto'),
     supabase.from('transportistas').select('id, razon_social').eq('activo', true).order('razon_social'),
     supabase.from('vehiculos').select('id, placa, soat_vence, revision_vence').eq('activo', true).order('placa'),
@@ -34,7 +35,9 @@ export default async function PaginaNuevoEmbarque() {
     supabase.from('embarques').select('operador_logistico').not('operador_logistico', 'is', null).limit(500),
   ]);
 
-  const primerAlmacen = Number(almacenes?.[0]?.id ?? 0);
+  /* Santa Mónica es un solo almacén de salida, no tres cámaras (Dany, 28/11). */
+  const salidas = armarSalidas((almacenes ?? []).map((a) => ({ id: Number(a.id), nombre: String(a.nombre), operador: (a.operador as string) ?? null })));
+  const primerAlmacen = Number(salidas.opciones[0]?.id ?? 0);
   const pedidos = await pedidosParaEmbarcar(primerAlmacen);
   const hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
 
@@ -47,7 +50,7 @@ export default async function PaginaNuevoEmbarque() {
       />
       <Panel>
         <FormularioEmbarque
-          almacenes={(almacenes ?? []).map((a) => ({ id: a.id as number, nombre: a.nombre as string }))}
+          almacenes={salidas.opciones}
           destinos={(destinos ?? []).map((x) => ({
             id: x.id as number, puerto: x.puerto as string, pais: (x.pais as string) ?? '',
           }))}

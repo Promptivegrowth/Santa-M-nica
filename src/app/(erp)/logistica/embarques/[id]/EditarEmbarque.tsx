@@ -130,7 +130,7 @@ export function EditarEmbarque({
                     onChange={(e) => poner('almacen_id', Number(e.target.value))}>
               {almacenes.map((a) => <option key={a.id} value={a.id}>{a.nombre}</option>)}
             </select>
-            <small>Dónde se carga el contenedor. Llega puesto donde Comercial apartó la mercadería; cámbielo si sale de otra cámara.</small>
+            <small>Dónde se carga el contenedor. «Santa Mónica» incluye sus tres cámaras: se carga de cualquiera de ellas sin trasladar.</small>
           </label>
         )}
         <label className="form-campo">

@@ -43,6 +43,9 @@
 import { revalidatePath } from 'next/cache';
 import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servidor';
 import { PUEDEN_DESPACHAR, PUEDEN_ELIMINAR_DESPACHO, mensajeNoPuede } from '@/lib/permisosLogistica';
+import { lugarDe } from '@/lib/bodegasSalida';
+import { planearReubicacion, aplicarReubicacion } from '@/lib/reubicacionDespacho';
+import { packingVariosAlmacenes } from '../packing/acciones';
 
 export type Resultado =
   | { ok: true; id: number; numero: string; mensaje: string }
@@ -127,7 +130,7 @@ export async function revisarDespacho(packingListId: number): Promise<Revision |
 
   const { data: pk } = await supabase
     .from('packing_lists')
-    .select('id, codigo, contenedor, precinto, guia_remision, dam, estado, fecha_carga, embarques(numero, estado, fecha_programada, almacenes(nombre), destinos(puerto, pais))')
+    .select('id, codigo, contenedor, precinto, guia_remision, dam, estado, fecha_carga, embarques(numero, estado, fecha_programada, almacenes(nombre, operador), destinos(puerto, pais))')
     .eq('id', packingListId)
     .maybeSingle();
 
@@ -204,7 +207,7 @@ export async function revisarDespacho(packingListId: number): Promise<Revision |
     contenedor: (pk.contenedor as string) ?? null,
     embarque: (emb?.numero as string) ?? '—',
     destino: `${dst?.puerto ?? '—'}${dst?.pais ? ', ' + dst.pais : ''}`,
-    almacen: (alm?.nombre as string) ?? '—',
+    almacen: alm ? lugarDe({ nombre: String(alm.nombre ?? ''), operador: (alm.operador as string) ?? null }) : '—',
     lotes: filas.length,
     bultos,
     tm: kg / 1000,
@@ -255,6 +258,14 @@ export async function ejecutarDespacho(
   }
 
   const supabase = await crearClienteServidor();
+
+  /* ---- Lo de otra cámara de Santa Mónica, a la del embarque (Dany, 28/11) ---- */
+  //  Sin la 095 la base despacha todo desde la cámara del embarque (lib/reubicacionDespacho.ts).
+  if (!(await packingVariosAlmacenes())) {
+    const plan = await planearReubicacion(supabase, packingListId, efectivos);
+    const reubicado = plan.ok ? await aplicarReubicacion(supabase, packingListId, plan, usuario) : plan;
+    if (!reubicado.ok) return { ok: false, mensaje: `No se despachó: ${reubicado.mensaje}` };
+  }
 
   /* ---- El número del despacho, de un contador atómico ----
      Se usa el mismo mecanismo que las proformas: la base entrega los números

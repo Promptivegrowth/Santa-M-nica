@@ -27,6 +27,7 @@ import { revalidatePath } from 'next/cache';
 import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servidor';
 import { traerTodo } from '@/lib/traerTodo';
 import { numeroDePallet } from '@/lib/palletPartes';
+import { cargarSalidas } from '@/lib/bodegasSalidaServidor';
 import { rolNoPuede, traducirErrorBase } from '@/lib/mensajesBase';
 import {
   cargarContextoTraslado, problemaLinea, insertarTraslado,
@@ -440,13 +441,17 @@ export async function planConsolidacion(
   const { data: destino } = await supabase
     .from('almacenes').select('nombre').eq('id', almacenDestinoId).maybeSingle();
   if (!destino) return null;
+  /* Las cámaras de Santa Mónica son un solo lugar de salida (Dany, 28/11):
+     lo que está en otra cámara de la planta no se traslada, se carga directo. */
+  const salidas = await cargarSalidas(supabase);
+  const enElLugar = salidas.grupo(almacenDestinoId);
 
   /* Las reservas vivas de esos pedidos que NO están en la bodega destino. */
   const { data: reservas } = await supabase
     .from('reservas')
     .select('id, lote_id, almacen_id, bultos, peso_neto_kg, lotes(codigo_pallet), almacenes(nombre), pedido_lineas!inner(pedido_id)')
     .in('estado', ['activa', 'en_preparacion'])
-    .neq('almacen_id', almacenDestinoId)
+    .not('almacen_id', 'in', `(${enElLugar.join(',')})`)
     .in('pedido_lineas.pedido_id', pedidoIds);
 
   const porOrigen = new Map<number, PlanConsolidacion['origenes'][number]>();
@@ -487,7 +492,7 @@ export async function planConsolidacion(
 
   return {
     destino_id: almacenDestinoId,
-    destino: destino.nombre as string,
+    destino: salidas.nombre(almacenDestinoId),
     origenes,
     kgTotal: origenes.reduce((s, o) => s + o.kg, 0),
   };

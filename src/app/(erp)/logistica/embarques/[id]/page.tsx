@@ -33,6 +33,7 @@ import { EditarEmbarque } from './EditarEmbarque';
 import { AgregarPedidos, QuitarPedido } from './PedidosDelEmbarque';
 import { DocumentosEmbarque, ComentariosEmbarque, type DocumentoVisible } from './DocumentosEmbarque';
 import { semanaIso } from '@/lib/numeroPacking';
+import { armarSalidas, lugarDe } from '@/lib/bodegasSalida';
 import { PUEDEN_DOCUMENTOS_EMBARQUE, PUEDEN_QUITAR_CUALQUIERA, type TipoDocumentoEmbarque } from '@/lib/documentosEmbarque';
 
 /** Programan, editan y cambian los pedidos (igual que el alta). */
@@ -90,7 +91,7 @@ export default async function FichaEmbarque(props: PageProps<'/logistica/embarqu
   const [{ data: e }, usuarioCab, { data: supervisores }, { data: packingsCab }, { count: pedidosCab }, { data: codigoPropuesto }] = await Promise.all([
     supabase
       .from('embarques')
-      .select('*, almacenes(id, nombre), destinos(puerto, pais), transportistas(razon_social), vehiculos(placa), conductores(nombre)')
+      .select('*, almacenes(id, nombre, operador), destinos(puerto, pais), transportistas(razon_social), vehiculos(placa), conductores(nombre)')
       .eq('id', embId)
       .single(),
     obtenerUsuarioActual(),
@@ -127,7 +128,7 @@ export default async function FichaEmbarque(props: PageProps<'/logistica/embarqu
     <>
       <CabeceraPagina
         titulo={e.numero as string}
-        descripcion={`${campo(e.almacenes, 'nombre')} → ${campo(e.destinos, 'puerto')}, ${campo(e.destinos, 'pais')}`}
+        descripcion={`${lugarDe({ nombre: campo(e.almacenes, 'nombre'), operador: campo(e.almacenes, 'operador', '') })} → ${campo(e.destinos, 'puerto')}, ${campo(e.destinos, 'pais')}`}
         volver={{ href: '/logistica/embarques', texto: 'Volver a embarques' }}
       >
         <Etiqueta texto={etiquetaEstado(estadoCab)} tono={TONO[estadoCab] ?? 'neutro'} />
@@ -205,7 +206,7 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
           supabase.from('transportistas').select('id, razon_social').eq('activo', true).order('razon_social'),
           supabase.from('vehiculos').select('id, placa, soat_vence, revision_vence').eq('activo', true).order('placa'),
           supabase.from('conductores').select('id, nombre').eq('activo', true).order('nombre'),
-          supabase.from('almacenes').select('id, nombre').eq('activo', true).order('orden').order('nombre'),
+          supabase.from('almacenes').select('id, nombre, operador').eq('activo', true).order('orden').order('nombre'),
         ])
       : Promise.resolve(null),
     //  Documentos y comentarios del embarque («Observaciones ERP 4», 08 y 09).
@@ -272,7 +273,7 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
   const lotesCargados = [...new Set((cargadas ?? []).map((c) => Number(c.lote_id)))];
   const { data: apartadosCargados } = lotesCargados.length && pedidos.length
     ? await supabase.from('reservas').select('lote_id, pedido_lineas!inner(pedido_id)')
-        .eq('almacen_id', Number(e.almacen_id))
+        //  En cualquier cámara: un embarque de Santa Mónica carga de las tres (Dany, 28/11).
         .in('estado', ['activa', 'en_preparacion', 'consumida'])
         .in('lote_id', lotesCargados)
         .in('pedido_lineas.pedido_id', pedidos.map((p) => Number(p.id)))
@@ -290,6 +291,11 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
   const cerradoPara = estado === 'despachado' ? 'El embarque ya se despachó.'
     : estado === 'cancelado' ? 'El embarque está cancelado.' : null;
   const [destinosCat, transportistasCat, vehiculosCat, conductoresCat, almacenesCat] = catalogos ?? [];
+  /* Santa Mónica es un solo almacén de salida: sus cámaras no se eligen por separado (Dany, 28/11). */
+  const salidas = armarSalidas([
+    ...(almacenesCat?.data ?? []).map((a) => ({ id: Number(a.id), nombre: String(a.nombre), operador: (a.operador as string) ?? null })),
+    { id: Number(e.almacen_id), nombre: campo(e.almacenes, 'nombre'), operador: campo(e.almacenes, 'operador', '') || null },
+  ]);
 
   const totalTm = pedidos.reduce(
     (s, p) => s + ((p.pedido_lineas ?? []) as { cantidad_tm: number }[]).reduce((x, l) => x + Number(l.cantidad_tm ?? 0), 0),
@@ -394,7 +400,7 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
         <Panel titulo="Datos del embarque">
           <dl className="ficha">
             <div><dt>Número</dt><dd className="mono">{e.numero as string}</dd></div>
-            <div><dt>Almacén de salida</dt><dd>{campo(e.almacenes, 'nombre')}</dd></div>
+            <div><dt>Almacén de salida</dt><dd>{lugarDe({ nombre: campo(e.almacenes, 'nombre'), operador: campo(e.almacenes, 'operador', '') })}</dd></div>
             <div><dt>Destino</dt><dd>{campo(e.destinos, 'puerto')} · {campo(e.destinos, 'pais')}</dd></div>
             <div><dt>Tipo de despacho</dt><dd>{etiquetaEstado(String(e.tipo_despacho))}</dd></div>
             <div><dt>Booking</dt><dd className="mono">{(e.booking as string) ?? 'Sin booking'}</dd></div>
@@ -426,7 +432,8 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
               sugerenciasOperador={sugerenciasOperador}
               datos={{
                 fecha_programada: String(e.fecha_programada ?? ''),
-                almacen_id: Number(e.almacen_id),
+                //  «Santa Mónica» y no la cámara (Dany, 28/11).
+                almacen_id: salidas.representante(Number(e.almacen_id)),
                 destino_id: (e.destino_id as number) ?? null,
                 booking: (e.booking as string) ?? null,
                 naviera: (e.naviera as string) ?? null,
@@ -447,7 +454,7 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
                 soat: (v.soat_vence as string) ?? null, revision: (v.revision_vence as string) ?? null,
               }))}
               conductores={(conductoresCat?.data ?? []).map((c) => ({ id: Number(c.id), nombre: String(c.nombre) }))}
-              almacenes={(almacenesCat?.data ?? []).map((a) => ({ id: Number(a.id), nombre: String(a.nombre) }))}
+              almacenes={salidas.opciones}
             />
           )}
         </Panel>
@@ -493,8 +500,8 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
           <div style={{ padding: '.7rem 1rem 0' }}>
             <AgregarPedidos
               embarqueId={embId}
-              almacenId={Number(e.almacen_id)}
-              bodega={campo(e.almacenes, 'nombre')}
+              almacenId={salidas.representante(Number(e.almacen_id))}
+              bodega={salidas.nombre(Number(e.almacen_id))}
               noPuede={cerradoPara ? `${cerradoPara} Ya no se le agregan pedidos.` : null}
               /* El traslado lo arman Gerencia, Operaciones o Almacén (regla de
                  almacenes/traslados/acciones.ts); los demás ven el botón apagado
