@@ -32,7 +32,7 @@ import { leerPlantilla } from '@/lib/importacionExcel';
 import type { FalloCarga } from '@/lib/falloCarga';
 import { rolNoPuede, traducirErrorBase } from '@/lib/mensajesBase';
 import { PUEDEN_INGRESAR, PUEDEN_VALIDAR_IMPORTACION } from '../tipos';
-import { crearIngreso, crearProgramado, completarIngreso, palletACompletar, refrescarIngresos, normalizarCodigo } from '../registro';
+import { crearIngreso, crearProgramado, completarIngreso, palletACompletar, anotarEnCamara, refrescarIngresos, normalizarCodigo } from '../registro';
 import { COLUMNAS_INGRESO, HOJA_INGRESOS, type EstadoFila } from './columnas';
 import {
   cargarCatalogoIngresos, contextoDeFilas, interpretarFila, revisarConjunto, revisarFila, revisarImportacion,
@@ -303,8 +303,11 @@ export async function validarYRegistrar(importacionId: number): Promise<Resultad
       const r = completa
         ? await completarIngreso(supabase, completa, interp.datos, { documento })
         : await crearIngreso(supabase, usuarioId, interp.datos, { documento });
-      if (r.ok) { registradas++; cambio = { estado: 'registrada', resultado: r.mensaje, lote_id: r.id }; }
-      else { fallidas++; cambio = { estado: 'fallida', resultado: r.mensaje }; }
+      if (r.ok) {
+        registradas++;
+        cambio = { estado: 'registrada', resultado: r.mensaje, lote_id: r.id };
+        anotarEnCamara(ctx, interp.datos, r.id, completa);
+      } else { fallidas++; cambio = { estado: 'fallida', resultado: r.mensaje }; }
     }
     //  Que el código ya usado cuente para las filas que siguen en esta tanda.
     if (cambio.estado === 'registrada' || cambio.estado === 'programada') ctx.existentes.add(normalizarCodigo(interp.datos.codigo_pallet));

@@ -59,6 +59,17 @@ const dma = (iso) => (iso ? iso.split('-').reverse().join('/') : '');
 const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
 const sinTildes = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim();
 
+/**
+ * Dany 28/11: las partes de un pallet armado en varios días llevan el código
+ * de cada día (NU J06 26 30949 y NU J07 26 30949) y son UN pallet. Se cuadra
+ * por año y número (+ CODIGO), como hace el ERP al importar (src/lib/palletPartes.ts).
+ */
+const clavePallet = (pallet, codigo) => {
+  const m = /^[A-Z]+\s+[A-Z]{1,2}\d{1,2}\s+(\d{2})\s+(\d{4,6})$/.exec(String(pallet).trim().toUpperCase());
+  return `${m ? `# ${m[1]} ${m[2]}` : pallet}|${codigo}`;
+};
+const EXCLUIR_CLAVES = new Set([...EXCLUIR].map((x) => { const [p, c] = x.split('|'); return clavePallet(p.replace(/\s+/g, ' '), c); }));
+
 /** Su ALMACEN + CAMARA → el almacén del ERP. */
 function almacenDe(alm, cam) {
   const a = sinTildes(alm).replace(/^STM-/, '');
@@ -78,7 +89,7 @@ hoja.eachRow((f, n) => {
   const pallet = texto(f.getCell(C.pallet)).replace(/\s+/g, ' ');
   if (!pallet) return;
   const codigo = texto(f.getCell(C.codigo));
-  const clave = `${pallet}|${codigo}`;
+  const clave = clavePallet(pallet, codigo);
   const e = excel.get(clave) ?? { pallet, codigo, almacenes: new Map(), info: null, salidas: [] };
   const estatus = sinTildes(texto(f.getCell(C.estatus)));
   const mov = sinTildes(texto(f.getCell(C.movimiento)));
@@ -123,7 +134,7 @@ const existencias = await ejecutarSQL(`
     left join existencias e on e.lote_id = l.id and (e.bultos > 0 or e.peso_neto_kg > 0)`);
 const erp = new Map();   // pallet|codigo → { lotes:Set, almacenes: Map(id → [{lote_id, bultos, kg}]) }
 for (const x of existencias) {
-  const k = `${String(x.p).replace(/\s+/g, ' ')}|${x.c}`;
+  const k = clavePallet(String(x.p).replace(/\s+/g, ' '), x.c);
   const r = erp.get(k) ?? { lotes: new Set(), almacenes: new Map() };
   r.lotes.add(Number(x.lote_id));
   if (x.almacen_id) {
@@ -170,7 +181,7 @@ for (const e of excel.values()) {
 if (juntados) console.log(`  pallets armados en partes, juntados en su última cámara: ${juntados}`);
 
 /* Los lotes de los pallets excluidos no entran en el seguro: otra corrección los cambia. */
-const excluidos = [...new Set(existencias.filter((x) => EXCLUIR.has(`${String(x.p).replace(/\s+/g, ' ')}|${x.c}`)).map((x) => Number(x.lote_id)))];
+const excluidos = [...new Set(existencias.filter((x) => EXCLUIR_CLAVES.has(clavePallet(String(x.p).replace(/\s+/g, ' '), x.c))).map((x) => Number(x.lote_id)))];
 const FUERA = excluidos.length ? ` and lote_id <> all(array[${excluidos.join(',')}]::bigint[])` : '';
 const [antes] = await ejecutarSQL(`select coalesce(sum(peso_neto_kg),0)::numeric(14,3) kg, count(*) n from existencias where bultos > 0${FUERA}`);
 
@@ -191,7 +202,7 @@ const pendientes = [];
 const tot = { nuevos: 0, kgNuevos: 0, mas: 0, menos: 0, n: 0 };
 const claves = new Set([...excel.keys(), ...erp.keys()]);
 for (const k of claves) {
-  if (EXCLUIR.has(k)) continue;
+  if (EXCLUIR_CLAVES.has(k)) continue;
   const e = excel.get(k);
   const r = erp.get(k);
   const destino = new Map([...(e?.almacenes ?? new Map())].filter(([, x]) => x.kg > 0.5));

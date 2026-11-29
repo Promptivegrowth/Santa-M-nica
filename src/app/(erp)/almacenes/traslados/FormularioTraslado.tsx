@@ -79,22 +79,41 @@ export function FormularioTraslado({
     });
   }
 
+  /* Las partes de cada pallet armado en varias fechas (Dany, 28/11). */
+  const partesDe = useMemo(() => {
+    const m = new Map<string, LoteTrasladable[]>();
+    for (const l of pallets?.lotes ?? []) if (l.pallet) m.set(l.pallet, [...(m.get(l.pallet) ?? []), l]);
+    return m;
+  }, [pallets]);
+  const hermanos = (l: LoteTrasladable) => (l.pallet && (partesDe.get(l.pallet)?.length ?? 0) > 1 ? partesDe.get(l.pallet)! : [l]);
+
   const visibles = useMemo(() => {
     const t = filtro.trim().toLowerCase();
     const lista = pallets?.lotes ?? [];
-    const filtrados = t ? lista.filter((l) => `${l.codigo_pallet} ${l.producto}`.toLowerCase().includes(t)) : lista;
-    /* Los elegidos, arriba: que se vea qué lleva el traslado sin buscarlo. */
-    return [...filtrados].sort((a, b) => Number(elegidos.has(b.lote_id)) - Number(elegidos.has(a.lote_id)));
+    /* Buscar una parte trae también las otras del mismo pallet. */
+    const coinciden = new Set(lista.filter((l) => `${l.codigo_pallet} ${l.producto}`.toLowerCase().includes(t)).map((l) => l.pallet ?? `#${l.lote_id}`));
+    const filtrados = t ? lista.filter((l) => coinciden.has(l.pallet ?? `#${l.lote_id}`)) : lista;
+    /* Los elegidos, arriba: que se vea qué lleva el traslado sin buscarlo. Las
+       partes de un pallet, juntas, en el sitio de la más antigua. */
+    const primero = new Map<string, number>();
+    lista.forEach((l, i) => { const k = l.pallet ?? `#${l.lote_id}`; if (!primero.has(k)) primero.set(k, i); });
+    const orden = new Map(lista.map((l, i) => [l.lote_id, primero.get(l.pallet ?? `#${l.lote_id}`)! + i / 1e6]));
+    return [...filtrados].sort((a, b) =>
+      Number(elegidos.has(b.lote_id)) - Number(elegidos.has(a.lote_id)) || orden.get(a.lote_id)! - orden.get(b.lote_id)!);
   }, [pallets, filtro, elegidos]);
 
   /** Kilos por bulto REALES del pallet (no el estándar): así el total cuadra. */
   const kgPorBulto = (l: LoteTrasladable) => (l.fisico_bultos > 0 ? l.fisico_kg / l.fisico_bultos : l.kg_por_bulto);
 
+  /** Marca o desmarca el pallet; si se armó en varias fechas, con todas sus partes. */
   function alternar(l: LoteTrasladable) {
     setElegidos((m) => {
       const n = new Map(m);
-      if (n.has(l.lote_id)) n.delete(l.lote_id);
-      else n.set(l.lote_id, { bultos: l.bultos, kg: Math.round(Math.min(l.disponible_kg, l.bultos * kgPorBulto(l)) * 1000) / 1000 });
+      const quitar = n.has(l.lote_id);
+      for (const p of hermanos(l)) {
+        if (quitar) n.delete(p.lote_id);
+        else if (!n.has(p.lote_id)) n.set(p.lote_id, { bultos: p.bultos, kg: Math.round(Math.min(p.disponible_kg, p.bultos * kgPorBulto(p)) * 1000) / 1000 });
+      }
       return n;
     });
     setProblema(null);
@@ -238,7 +257,15 @@ export function FormularioTraslado({
                             <input type="checkbox" checked={!!v} onChange={() => alternar(l)}
                                    aria-label={`Trasladar el pallet ${l.codigo_pallet}`} />
                           </td>
-                          <td className="mono">{l.codigo_pallet}</td>
+                          <td className="mono">
+                            {l.codigo_pallet}
+                            {hermanos(l).length > 1 && (
+                              <small style={{ display: 'block', color: 'var(--tinta-3)', fontSize: '.66rem' }}
+                                     title="Pallet armado en varias fechas: sus partes se marcan juntas">
+                                parte de un pallet de {hermanos(l).length} fechas · {hermanos(l).reduce((s, p) => s + p.bultos, 0)} bultos en total
+                              </small>
+                            )}
+                          </td>
                           <td style={{ fontSize: '.78rem' }}>
                             {l.producto}
                             {l.solo_nacional && <><br /><span className="pill pill-atencion">Solo mercado nacional</span></>}

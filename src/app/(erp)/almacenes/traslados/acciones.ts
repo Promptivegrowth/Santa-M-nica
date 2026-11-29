@@ -26,6 +26,7 @@
 import { revalidatePath } from 'next/cache';
 import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servidor';
 import { traerTodo } from '@/lib/traerTodo';
+import { numeroDePallet } from '@/lib/palletPartes';
 import { rolNoPuede, traducirErrorBase } from '@/lib/mensajesBase';
 import {
   cargarContextoTraslado, problemaLinea, insertarTraslado,
@@ -289,6 +290,12 @@ export type LoteTrasladable = {
   fisico_bultos: number;
   kg_por_bulto: number;
   solo_nacional: boolean;
+  /**
+   * El pallet físico («26 30949» + producto; ver numeroDePallet): las partes
+   * de un pallet armado en varias fechas lo comparten y se mueven juntas
+   * (Dany, 28/11). null si el código no tiene esa forma.
+   */
+  pallet: string | null;
 };
 
 export type PalletsTrasladables = {
@@ -368,6 +375,7 @@ export async function lotesEnBodega(almacenId: number): Promise<PalletsTrasladab
       fisico_bultos: fisicoBultos,
       kg_por_bulto: info?.kgBulto ?? 1,
       solo_nacional: Number(s.solo_nacional_kg) > 0,
+      pallet: (() => { const n = numeroDePallet(String(s.codigo_pallet)); return n ? `${n}|${s.sku_presentacion_id}` : null; })(),
     });
   }
 

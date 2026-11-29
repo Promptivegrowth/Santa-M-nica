@@ -20,8 +20,9 @@
 import { normalizarTexto, leerNumero, leerFecha } from '@/lib/importacionExcel';
 import { hoyEnLima } from '@/lib/fechas';
 import type { DatosIngreso } from '../tipos';
+import { numeroDePallet } from '@/lib/palletPartes';
 import {
-  cargarContexto, revisarIngreso, normalizarCodigo, palletACompletar, type ClienteBase, type ContextoIngreso, type PalletEnCamara,
+  cargarContexto, revisarIngreso, normalizarCodigo, palletACompletar, anotarEnCamara, type ClienteBase, type ContextoIngreso, type PalletEnCamara,
 } from '../registro';
 import { AVISO_COMPLETA, COLUMNA_DE_CAMPO, MOTIVOS_INGRESO, type ErrorColumna, type EstadoFila } from './columnas';
 
@@ -571,13 +572,23 @@ export function revisarFila(f: FilaInterpretada, ctx: ContextoIngreso): ErrorCol
 }
 
 /** Lo que se le dice a quien revisa una fila que completa un pallet. */
-export function avisoCompleta(p: PalletEnCamara, d: DatosIngreso): string {
+export function avisoCompleta(p: PalletEnCamara, d: DatosIngreso, ctx?: ContextoIngreso): string {
   const escrito = normalizarCodigo(d.codigo_pallet);
   const kg = (n: number) => n.toLocaleString('es-PE', { maximumFractionDigits: 1 });
+  /* Las otras partes del mismo pallet, con el código de otro día (28/11). */
+  const numero = numeroDePallet(p.codigo);
+  const otras = numero && ctx
+    ? ctx.enCamara.filter((x) => x !== p && x.sku_presentacion_id === p.sku_presentacion_id && numeroDePallet(x.codigo) === numero)
+    : [];
+  const bOtras = otras.reduce((t, x) => t + x.bultos, 0);
   return `${AVISO_COMPLETA} ${p.codigo}` +
     (escrito !== p.codigo ? ` (así figura en el sistema; aquí viene como ${escrito}, mismo número y mismo producto)` : '') +
-    `, que ya tiene ${p.bultos} bultos y ${kg(p.kg)} kg en ${p.donde}. Al registrar se suman estos ${d.bultos} bultos: ` +
-    `queda un solo pallet de ${p.bultos + d.bultos} bultos y ${kg(p.kg + d.peso_neto_kg)} kg en la cámara de esta fila, con la última fecha de producción.`;
+    `, que ya tiene ${p.bultos} bultos y ${kg(p.kg)} kg en ${p.donde}` +
+    `. Al registrar se suman estos ${d.bultos} bultos: ` +
+    (otras.length
+      ? `esa parte queda con ${p.bultos + d.bultos} bultos en la cámara de esta fila, con la última fecha de producción; con sus otras ` +
+        `partes (${otras.map((x) => `${x.codigo}: ${x.bultos} b en ${x.donde}`).join('; ')}) el pallet suma ${p.bultos + bOtras + d.bultos} bultos.`
+      : `queda un solo pallet de ${p.bultos + d.bultos} bultos y ${kg(p.kg + d.peso_neto_kg)} kg en la cámara de esta fila, con la última fecha de producción.`);
 }
 
 /* ==========================================================================
@@ -626,7 +637,9 @@ export function revisarConjunto(
     //  092 · Una fila lista que completa un pallet lo dice antes de registrar.
     const completa = estado === 'valida' ? palletACompletar(interp.datos, ctx) : null;
     const previo = forzar.has(f.id) || f.resultado?.startsWith(AVISO_COMPLETA) ? null : f.resultado;
-    const resultado = completa ? avisoCompleta(completa, interp.datos) : previo;
+    const resultado = completa ? avisoCompleta(completa, interp.datos, ctx) : previo;
+    //  Lo que esta fila deja en cámara lo puede completar otra más abajo (28/11).
+    if (estado === 'valida' && !interp.fechaLlegada) anotarEnCamara(ctx, interp.datos, -f.fila, completa);
     if (estado !== f.estado || JSON.stringify(errores) !== JSON.stringify(f.errores) || resultado !== f.resultado || forzar.has(f.id)) {
       cambiadas.push({ ...f, errores, estado, resultado });
     }

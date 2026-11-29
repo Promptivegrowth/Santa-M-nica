@@ -35,6 +35,7 @@ import { revalidatePath } from 'next/cache';
 import type { crearClienteServidor } from '@/lib/supabase/servidor';
 import { traducirErrorBase } from '@/lib/mensajesBase';
 import { NOMBRE_ORIGEN, PUEDEN_INGRESAR, type DatosIngreso } from './tipos';
+import { numeroDePallet } from '@/lib/palletPartes';
 
 export type ClienteBase = Awaited<ReturnType<typeof crearClienteServidor>>;
 
@@ -111,7 +112,38 @@ export function palletACompletar(d: DatosIngreso, ctx: ContextoIngreso): PalletE
   const resto = palletSinPrefijo(codigo);
   if (!resto) return null;
   const mismo = ctx.enCamara.filter((p) => p.sku_presentacion_id === sku && palletSinPrefijo(p.codigo) === resto);
-  return mismo.length === 1 ? mismo[0] : null;
+  if (mismo.length) return mismo.length === 1 ? mismo[0] : null;
+  /* Dany 28/11, «no los está completando, no jala con diferente fecha»: la
+     parte de otro día lleva el código de ESE día (NU J07 26 30949 completa
+     al NU J06 26 30949). Se busca por año y número; si el pallet ya tiene
+     varias partes en cámara, se completa la más reciente. */
+  const numero = numeroDePallet(codigo);
+  if (!numero) return null;
+  const partes = ctx.enCamara
+    .filter((p) => p.sku_presentacion_id === sku && numeroDePallet(p.codigo) === numero)
+    .sort((a, b) => b.fecha_produccion.localeCompare(a.fecha_produccion) || b.lote_id - a.lote_id);
+  return partes[0] ?? null;
+}
+
+/**
+ * Anota en el contexto el pallet que una fila deja en cámara, para que la
+ * parte que lo completa más abajo en el MISMO archivo lo encuentre (Dany,
+ * 28/11: J23 y J24 del mismo pallet en una sola importación). Si la fila
+ * completó uno, ese queda con la suma y la última fecha.
+ */
+export function anotarEnCamara(ctx: ContextoIngreso, d: DatosIngreso, loteId: number, completa: PalletEnCamara | null) {
+  if (completa) {
+    completa.bultos += Number(d.bultos) || 0;
+    completa.kg += Number(d.peso_neto_kg) || 0;
+    if (d.fecha_produccion > completa.fecha_produccion) completa.fecha_produccion = d.fecha_produccion;
+    completa.donde = ctx.bodegas.get(Number(d.almacen_id))?.nombre ?? completa.donde;
+    return;
+  }
+  ctx.enCamara.push({
+    lote_id: loteId, codigo: normalizarCodigo(d.codigo_pallet), sku_presentacion_id: Number(d.sku_presentacion_id),
+    fecha_produccion: d.fecha_produccion, bultos: Number(d.bultos) || 0, kg: Number(d.peso_neto_kg) || 0,
+    donde: ctx.bodegas.get(Number(d.almacen_id))?.nombre ?? '', producto: ctx.nombres.get(Number(d.sku_presentacion_id)) ?? '',
+  });
 }
 
 const fechaDMA = (iso: string) => iso.split('-').reverse().join('/');
@@ -134,6 +166,7 @@ export async function cargarContexto(
   const ids = [...new Set(skuIds.filter((x) => Number(x) > 0))];
 
   const restos = [...new Set(unicos.map(palletSinPrefijo).filter((x): x is string => Boolean(x)))];
+  const numeros = [...new Set(unicos.map(numeroDePallet).filter((x): x is string => Boolean(x)))];
   const enRegex = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+');
 
   const [{ data: bodegas }, { data: camaras }, [productos, nombres], existentes, programados, enCamara] = await Promise.all([
@@ -191,6 +224,12 @@ export async function cargarContexto(
       for (const t of trozos(restos, 60)) {
         const { data } = await supabase.from('lotes').select(columnas)
           .filter('codigo_pallet', 'match', `^\\S+\\s+(${t.map(enRegex).join('|')})$`);
+        guardar(data);
+      }
+      //  Y las partes del mismo pallet con el código de otro día (Dany, 28/11).
+      for (const t of trozos(numeros, 60)) {
+        const { data } = await supabase.from('lotes').select(columnas)
+          .filter('codigo_pallet', 'match', `^\\S+\\s+\\S+\\s+(${t.map(enRegex).join('|')})$`);
         guardar(data);
       }
       const porLote = new Map<number, PalletEnCamara>();
