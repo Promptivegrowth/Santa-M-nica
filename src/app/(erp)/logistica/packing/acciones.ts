@@ -36,6 +36,7 @@ import { normalizarNumeroPacking, problemaNumeroPacking } from '@/lib/numeroPack
 import { traerTodo } from '@/lib/traerTodo';
 import { numeroDePallet } from '@/lib/palletPartes';
 import { cargarSalidas } from '@/lib/bodegasSalidaServidor';
+import { ROLES_LIBERAN_CUALQUIER_RESERVA, listaDeRoles } from '@/lib/permisosVentas';
 
 export type Resultado =
   | { ok: true; mensaje: string }
@@ -305,6 +306,14 @@ export type LoteCargable = {
   partes?: LoteCargable[];
   /** Si lleva lo apartado y además lo libre del mismo pallet: los kilos apartados (Dany, 28/11). */
   kg_apartado?: number;
+  /**
+   * Dany 30/11 («no me permite agregar pallets»): el pallet está apartado para
+   * un pedido de OTRO embarque. Se ofrece igual —en el muelle manda lo que se
+   * cargó—; al cargarlo, ese apartado pasa a este embarque. Aquí va para quién
+   * estaba y cuántos kilos.
+   */
+  apartado_otro?: string;
+  kg_otro?: number;
 };
 
 export type Cargables = {
@@ -489,7 +498,64 @@ export async function lotesCargables(packingId: number): Promise<Cargables> {
   }
   const yaApartado = new Set(apartadosLista.map((l) => l.lote_id));
 
-  /* ---- 2 · El resto del stock libre ---- */
+  /* ---- 2 · Lo apartado para pedidos de OTROS embarques (Dany, 30/11) ----
+     NU I17 26 28013 estaba apartado para SM26-389 y no salía en ninguna
+     lista: el buscador decía «ningún pallet libre» y Dany no podía cargar lo
+     que ya estaba en el contenedor. Ahora se ofrece, diciendo para quién está. */
+  const ajenas = await traerTodo<{
+    lote_id: number; almacen_id: number; bultos: number; peso_neto_kg: number;
+    pedido_lineas: { pedido_id: number; pedidos: { numero_proforma: string | null }[] }[];
+  }>((d, h) => {
+    let q = supabase
+      .from('reservas')
+      .select('lote_id, almacen_id, bultos, peso_neto_kg, pedido_lineas!inner(pedido_id, pedidos(numero_proforma))')
+      .in('estado', ['activa', 'en_preparacion']);
+    if (idsPedidos.length) q = q.not('pedido_lineas.pedido_id', 'in', `(${idsPedidos.join(',')})`);
+    return q.order('id').range(d, h);
+  });
+  const otros = new Map<string, { kg: number; para: Set<string> }>();
+  for (const r of ajenas) {
+    const k = clave(Number(r.lote_id), Number(r.almacen_id));
+    const pl = Array.isArray(r.pedido_lineas) ? r.pedido_lineas[0] : r.pedido_lineas;
+    const ped = Array.isArray(pl?.pedidos) ? pl?.pedidos[0] : pl?.pedidos;
+    const o = otros.get(k) ?? { kg: 0, para: new Set<string>() };
+    o.kg += Number(r.peso_neto_kg ?? 0);
+    o.para.add(String(ped?.numero_proforma ?? 'otro pedido'));
+    otros.set(k, o);
+  }
+  /* Su existencia: la consulta del stock solo trae lo que tiene disponible. */
+  const lotesOtros = [...new Set([...otros.keys()].map((k) => Number(k.split('@')[0])))]
+    .filter((id) => !lotesPuestos.has(id) && !yaApartado.has(id));
+  const existOtros: typeof stock = [];
+  for (let i = 0; i < lotesOtros.length; i += 200) {
+    let q = supabase
+      .from('v_stock_lote')
+      .select('lote_id, almacen_id, camara_id, codigo_pallet, fecha_produccion, meses_almacenado, disponible_kg, bloqueado_kg, sku_presentacion_id')
+      .in('lote_id', lotesOtros.slice(i, i + 200));
+    if (!llevaNacional) q = q.eq('solo_nacional_kg', 0);
+    const { data } = await q;
+    existOtros.push(...((data ?? []) as typeof stock));
+  }
+  const faltan = [...new Set(existOtros.map((s) => Number(s.sku_presentacion_id)))].filter((id) => !desc.has(id));
+  for (let i = 0; i < faltan.length; i += 200) {
+    const { data: productos } = await supabase
+      .from('sku_presentaciones')
+      .select('id, skus(codigo, corte, clasificacion_comercial, especies(nombre)), presentaciones(descripcion, peso_bulto_kg)')
+      .in('id', faltan.slice(i, i + 200));
+    for (const p of productos ?? []) {
+      const sku = Array.isArray(p.skus) ? p.skus[0] : p.skus;
+      const esp = Array.isArray(sku?.especies) ? sku.especies[0] : sku?.especies;
+      const pres = Array.isArray(p.presentaciones) ? p.presentaciones[0] : p.presentaciones;
+      desc.set(p.id as number, {
+        texto: `${sku?.codigo ?? ''} · ${esp?.nombre ?? ''} · ${sku?.corte ?? ''} · ${pres?.descripcion ?? ''}`,
+        kgBulto: Number(pres?.peso_bulto_kg ?? 0) || 1,
+        familia: String(sku?.clasificacion_comercial ?? '').trim(),
+      });
+    }
+  }
+  const existenciaOtro = new Map(existOtros.map((s) => [clave(s.lote_id, s.almacen_id), s]));
+
+  /* ---- 3 · El resto del stock libre ---- */
   const libres = stock
     .filter((s) =>
       !lotesPuestos.has(Number(s.lote_id)) &&
@@ -517,6 +583,46 @@ export async function lotesCargables(packingId: number): Promise<Cargables> {
       };
     })
     .filter((l) => l.bultos_disponibles > 0);
+
+  /* Lo apartado para otro pedido se suma a la fila de lo libre del mismo
+     pallet (se carga entero), o va en una fila suya si no tiene nada libre. */
+  const libresPorClave = new Map(libres.map((l) => [clave(l.lote_id, l.almacen_id), l]));
+  for (const [k, o] of otros) {
+    const s = existenciaOtro.get(k);
+    if (!s || Number(s.bloqueado_kg) > 0) continue;
+    if (lotesPuestos.has(Number(s.lote_id)) || yaApartado.has(Number(s.lote_id))) continue;
+    const info = desc.get(Number(s.sku_presentacion_id));
+    const kgB = info?.kgBulto ?? 1;
+    const para = [...o.para].join(', ');
+    const previo = libresPorClave.get(k);
+    if (previo) {
+      previo.bultos_disponibles += Math.floor(o.kg / kgB + 1e-6);
+      previo.kg_disponibles += o.kg;
+      previo.apartado_otro = para;
+      previo.kg_otro = o.kg;
+      continue;
+    }
+    const nueva: LoteCargable = {
+      lote_id: Number(s.lote_id),
+      codigo_pallet: String(s.codigo_pallet),
+      producto: info?.texto ?? '—',
+      familia: info?.familia ?? '',
+      fecha_produccion: String(s.fecha_produccion),
+      meses: Number(s.meses_almacenado ?? 0),
+      bultos_disponibles: Math.floor(o.kg / kgB + 1e-6),
+      kg_disponibles: o.kg,
+      kg_por_bulto: kgB,
+      reservado_para: null,
+      almacen_id: Number(s.almacen_id),
+      ...dondeEsta(Number(s.almacen_id), s.camara_id),
+      sku_presentacion_id: Number(s.sku_presentacion_id),
+      apartado_otro: para,
+      kg_otro: o.kg,
+    };
+    if (nueva.bultos_disponibles > 0) libres.push(nueva);
+  }
+  //  Del más antiguo al más nuevo, como siempre.
+  libres.sort((a, b) => a.fecha_produccion.localeCompare(b.fecha_produccion) || a.lote_id - b.lote_id || a.almacen_id - b.almacen_id);
 
   const bodegasEmbarque = (await cargarSalidas(supabase)).grupo(almacenEmbarque);
   return { lotes: juntarPartes([...apartadosLista, ...libres]), familiasDelEmbarque, almacenEmbarque, bodegasEmbarque, variosAlmacenes };
@@ -549,11 +655,14 @@ function juntarPartes(lista: LoteCargable[]): LoteCargable[] {
     if (x.length === 1) return x[0];
     const partes = [...x].sort((a, b) => a.fecha_produccion.localeCompare(b.fecha_produccion) || a.lote_id - b.lote_id);
     const apartado = partes.filter((p) => p.reservado_para);
+    const otro = partes.filter((p) => p.apartado_otro);
     return {
       ...partes[0],
       //  Si alguna parte está apartada para este embarque, el pallet va en «Apartado».
       reservado_para: apartado[0]?.reservado_para ?? null,
       kg_apartado: apartado.length ? apartado.reduce((s, p) => s + (p.kg_apartado ?? p.kg_disponibles), 0) : undefined,
+      apartado_otro: otro.length ? [...new Set(otro.flatMap((p) => p.apartado_otro!.split(', ')))].join(', ') : undefined,
+      kg_otro: otro.length ? otro.reduce((s, p) => s + (p.kg_otro ?? 0), 0) : undefined,
       meses: Math.max(...partes.map((p) => p.meses)),
       bultos_disponibles: partes.reduce((s, p) => s + p.bultos_disponibles, 0),
       kg_disponibles: partes.reduce((s, p) => s + p.kg_disponibles, 0),
@@ -636,7 +745,56 @@ export async function agregarLoteAlPacking(
         .in('pedido_lineas.pedido_id', pedidosEmbarque)
         .order('peso_neto_kg', { ascending: false })
     : { data: [] };
-  const pedidoLineaId = apartadas?.[0]?.pedido_linea_id ? Number(apartadas[0].pedido_linea_id) : null;
+  let pedidoLineaId = apartadas?.[0]?.pedido_linea_id ? Number(apartadas[0].pedido_linea_id) : null;
+
+  /*
+   * ¿Hace falta tomar lo apartado para OTRO pedido? (Dany, 30/11) Lo que se
+   * carga pasa de lo libre más lo apartado para este embarque: esa diferencia
+   * sale de las reservas ajenas y pasa a este embarque.
+   */
+  const { data: st } = await supabase.from('v_stock_lote')
+    .select('disponible_kg, sku_presentacion_id').eq('lote_id', loteId).eq('almacen_id', almacen).maybeSingle();
+  const kgPropio = (apartadas ?? []).reduce((s, r) => s + Number(r.peso_neto_kg ?? 0), 0);
+  const kgAjeno = Math.round((kg - Number(st?.disponible_kg ?? 0) - kgPropio) * 1000) / 1000;
+  let ajenas: ReservaAjena[] = [];
+  let lineaDestino: number | null = null;
+  if (kgAjeno > 0.5) {
+    const { data: rs } = await supabase.from('reservas')
+      .select('id, pedido_linea_id, bultos, peso_neto_kg, vence_el, pedido_lineas!inner(pedido_id, pedidos(numero_proforma))')
+      .eq('lote_id', loteId).eq('almacen_id', almacen).in('estado', ['activa', 'en_preparacion'])
+      .order('id');
+    ajenas = (rs ?? []).filter((r) => {
+      const pl = Array.isArray(r.pedido_lineas) ? r.pedido_lineas[0] : r.pedido_lineas;
+      return !pedidosEmbarque.includes(Number(pl?.pedido_id));
+    }).map((r) => {
+      const pl = Array.isArray(r.pedido_lineas) ? r.pedido_lineas[0] : r.pedido_lineas;
+      const ped = Array.isArray(pl?.pedidos) ? pl?.pedidos[0] : pl?.pedidos;
+      return {
+        id: Number(r.id), pedido_linea_id: Number(r.pedido_linea_id), bultos: Number(r.bultos),
+        kg: Number(r.peso_neto_kg), vence_el: r.vence_el as string | null,
+        proforma: String(ped?.numero_proforma ?? 'otro pedido'),
+      };
+    });
+    const proformas = [...new Set(ajenas.map((r) => r.proforma))].join(', ');
+    if (ajenas.reduce((s, r) => s + r.kg, 0) < kgAjeno - 0.5) {
+      return {
+        ok: false,
+        mensaje: `El pallet ${lote?.codigo_pallet ?? loteId} ya no tiene ${Math.round(bultos)} bultos para cargar: parte está bloqueada o en otro contenedor. Recargue la lista.`,
+      };
+    }
+    if (!ROLES_LIBERAN_CUALQUIER_RESERVA.includes(permiso.usuario!.rol)) {
+      return {
+        ok: false,
+        mensaje: `El pallet ${lote?.codigo_pallet ?? loteId} está apartado para ${proformas}. Para cargarlo aquí, ` +
+          `ese apartado tiene que pasar a este embarque, y eso lo hacen ${listaDeRoles(ROLES_LIBERAN_CUALQUIER_RESERVA)}.`,
+      };
+    }
+    //  La línea de este embarque con el mismo producto: a ella pasa lo apartado.
+    const { data: lineas } = await supabase.from('pedido_lineas')
+      .select('id').in('pedido_id', pedidosEmbarque).eq('sku_presentacion_id', Number(st?.sku_presentacion_id)).order('id').limit(1);
+    lineaDestino = lineas?.[0]?.id ? Number(lineas[0].id) : null;
+    pedidoLineaId = pedidoLineaId ?? lineaDestino;
+  }
 
   const { error } = await supabase.from('packing_lineas').insert({
     packing_list_id: packingId,
@@ -654,13 +812,114 @@ export async function agregarLoteAlPacking(
     return { ok: false, mensaje: mensajeDeBase(error, 'No se pudo agregar') };
   }
 
+  let pasado = '';
+  if (ajenas.length) {
+    const r = await pasarApartadoAjeno(packingId, loteId, almacen, kgAjeno, ajenas, lineaDestino, permiso.usuario!.id);
+    if (!r.ok) {
+      //  Sin mover el apartado no se carga: el pallet seguiría siendo de otro cliente.
+      await supabase.from('packing_lineas').delete().eq('packing_list_id', packingId).eq('lote_id', loteId);
+      return { ok: false, mensaje: `No se pudo cargar ${lote?.codigo_pallet ?? loteId}: ${r.mensaje}` };
+    }
+    pasado = ' ' + r.mensaje;
+  }
+
   refrescar(packingId);
+  revalidatePath('/almacenes/reservas');
   return {
     ok: true,
     mensaje:
-      `Pallet ${lote?.codigo_pallet} agregado con ${bultos} bultos. ` +
+      `Pallet ${lote?.codigo_pallet} agregado con ${bultos} bultos.${pasado} ` +
       'Acuérdese de colocarlo en el plano de estiba antes de despachar.',
   };
+}
+
+type ReservaAjena = {
+  id: number; pedido_linea_id: number; bultos: number; kg: number; vence_el: string | null; proforma: string;
+};
+
+/** La marca que deja en la reserva: con ella «Quitar» la devuelve a su pedido. */
+const marcaPacking = (packingId: number) => `[packing ${packingId}]`;
+
+/**
+ * Lo apartado para otro pedido pasa a este embarque (Dany, 30/11).
+ *
+ * En el muelle manda lo que se cargó: si el pallet ya está en el contenedor,
+ * el apartado de otro pedido no puede seguir encima de él (al despachar se
+ * quedaría apartando kilos que ya salieron). La reserva ajena se libera —la
+ * parte que se carga— con el motivo, y si este embarque tiene una línea del
+ * mismo producto, se aparta para ella con «reasignada desde». A ese otro
+ * pedido le falta ahora esa cantidad: Comercial lo ve y vuelve a apartar.
+ */
+async function pasarApartadoAjeno(
+  packingId: number, loteId: number, almacenId: number, kg: number,
+  ajenas: ReservaAjena[], lineaDestino: number | null, usuarioId: string
+): Promise<Resultado> {
+  const supabase = await crearClienteServidor();
+  const { data: pk } = await supabase.from('packing_lists').select('codigo').eq('id', packingId).maybeSingle();
+  const marca = marcaPacking(packingId);
+  const ahora = new Date().toISOString();
+  let resta = kg;
+  const de: string[] = [];
+  for (const r of ajenas) {
+    if (resta <= 0.0005) break;
+    const n = Math.min(r.kg, resta);
+    const motivo = `Cargado en el contenedor ${pk?.codigo ?? packingId} ${marca}: el apartado de ${r.proforma} pasa a ese embarque.`;
+    let liberadaId = r.id;
+    let b = r.bultos;
+    if (n >= r.kg - 0.0005) {
+      const { error } = await supabase.from('reservas')
+        .update({ estado: 'liberada', liberado_por: usuarioId, liberado_en: ahora, motivo_liberacion: motivo })
+        .eq('id', r.id);
+      if (error) return { ok: false, mensaje: mensajeDeBase(error, 'no se pudo soltar el apartado del otro pedido') };
+    } else {
+      b = Math.max(1, Math.min(r.bultos - 1, Math.round(r.bultos * n / r.kg)));
+      const { error } = await supabase.from('reservas')
+        .update({ peso_neto_kg: Math.round((r.kg - n) * 1000) / 1000, bultos: r.bultos - b }).eq('id', r.id);
+      if (error) return { ok: false, mensaje: mensajeDeBase(error, 'no se pudo soltar el apartado del otro pedido') };
+      const { data: parte, error: e2 } = await supabase.from('reservas').insert({
+        pedido_linea_id: r.pedido_linea_id, lote_id: loteId, almacen_id: almacenId, bultos: b, peso_neto_kg: n,
+        estado: 'liberada', vence_el: r.vence_el, creado_por: usuarioId,
+        liberado_por: usuarioId, liberado_en: ahora, motivo_liberacion: motivo,
+        observaciones: `Parte de la reserva ${r.id} ${marca}`,
+      }).select('id').single();
+      if (e2 || !parte) return { ok: false, mensaje: mensajeDeBase(e2, 'no se pudo soltar el apartado del otro pedido') };
+      liberadaId = Number(parte.id);
+    }
+    if (lineaDestino) {
+      const { error } = await supabase.from('reservas').insert({
+        pedido_linea_id: lineaDestino, lote_id: loteId, almacen_id: almacenId, bultos: b, peso_neto_kg: n,
+        estado: 'activa', vence_el: r.vence_el, creado_por: usuarioId, reasignada_desde: liberadaId,
+        observaciones: `Venía de ${r.proforma}: cargado en el contenedor ${pk?.codigo ?? packingId} ${marca}`,
+      });
+      if (error) return { ok: false, mensaje: mensajeDeBase(error, 'no se pudo apartar para este embarque') };
+    }
+    de.push(r.proforma);
+    resta -= n;
+  }
+  await supabase.rpc('registrar_evento', {
+    p_entidad: 'packing_lists', p_entidad_id: packingId, p_tipo: 'apartado_reasignado',
+    p_descripcion: `${Math.round(kg).toLocaleString('es-PE')} kg del lote ${loteId} apartados para ${[...new Set(de)].join(', ')} pasaron a ${pk?.codigo ?? packingId} al cargarlos`,
+    p_severidad: 'advertencia',
+  }).then(() => undefined, () => undefined);
+  return {
+    ok: true,
+    mensaje: `Estaba apartado para ${[...new Set(de)].join(', ')}: ese apartado pasó a este embarque (a ese pedido le falta ahora esa cantidad; avise a Comercial).`,
+  };
+}
+
+/** «Quitar» deshace lo de arriba: el apartado vuelve a su pedido. */
+async function devolverApartadoAjeno(packingId: number, loteId: number) {
+  const supabase = await crearClienteServidor();
+  const marca = `%${marcaPacking(packingId)}%`;
+  await supabase.from('reservas').delete()
+    .eq('lote_id', loteId).in('estado', ['activa', 'en_preparacion']).not('reasignada_desde', 'is', null)
+    .like('observaciones', marca);
+  const { data: sueltas } = await supabase.from('reservas')
+    .select('id').eq('lote_id', loteId).eq('estado', 'liberada').like('motivo_liberacion', marca);
+  for (const s of sueltas ?? []) {
+    await supabase.from('reservas')
+      .update({ estado: 'activa', liberado_por: null, liberado_en: null, motivo_liberacion: null }).eq('id', s.id);
+  }
 }
 
 export async function quitarLoteDelPacking(packingId: number, loteId: number): Promise<Resultado> {
@@ -679,6 +938,7 @@ export async function quitarLoteDelPacking(packingId: number, loteId: number): P
     .from('packing_lineas').delete().eq('packing_list_id', packingId).eq('lote_id', loteId);
 
   if (error) return { ok: false, mensaje: mensajeDeBase(error, 'No se pudo quitar') };
+  await devolverApartadoAjeno(packingId, loteId);
 
   refrescar(packingId);
   return { ok: true, mensaje: 'Pallet quitado del packing y del plano.' };

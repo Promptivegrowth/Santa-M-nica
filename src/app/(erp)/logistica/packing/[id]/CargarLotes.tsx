@@ -317,12 +317,16 @@ export function CargarLotes({
   /* Lo apartado para el embarque se ve aunque no sea de la familia elegida:
      es lo que hay que cargar. Almacén, cámara y buscador sí lo filtran. */
   const apartados = (candidatos ?? []).filter((l) => l.reservado_para && pasaLugar(l));
-  const libresTodos = (candidatos ?? []).filter((l) => !l.reservado_para);
+  const libresTodos = (candidatos ?? []).filter((l) => !l.reservado_para && !l.apartado_otro);
   const libres = libresTodos.filter((l) => pasaFamilia(l) && pasaLugar(l));
   const libresVistos = libres.slice(0, TOPE_FILAS);
   const kgFiltrados = libres.reduce((s, l) => s + l.kg_disponibles, 0);
+  /* Dany 30/11: lo apartado para pedidos de OTROS embarques también se puede
+     cargar; va en su propio grupo, debajo, para no confundirlo con lo libre. */
+  const deOtros = (candidatos ?? []).filter((l) => !l.reservado_para && l.apartado_otro && pasaFamilia(l) && pasaLugar(l));
+  const deOtrosVistos = deOtros.slice(0, TOPE_FILAS);
 
-  const marcadosLista = libresTodos.filter((l) => marcados.has(claveDe(l)));
+  const marcadosLista = (candidatos ?? []).filter((l) => !l.reservado_para && marcados.has(claveDe(l)));
   const kgMarcados = marcadosLista.reduce((s, l) => s + l.kg_disponibles, 0);
 
   /** Dónde está, como lo dice Dany: «Santa Mónica · Cámara 02», «Freeko». */
@@ -626,7 +630,9 @@ export function CargarLotes({
 
           {libres.length === 0 ? (
             <p className="cargar-vacio">
-              {libresTodos.length === 0
+              {deOtros.length > 0
+                ? 'Ningún pallet libre con esos filtros, pero hay pallets apartados para otros pedidos: están más abajo.'
+                : libresTodos.length === 0
                 ? 'No queda stock libre: o está todo apartado para otros pedidos, o bloqueado por calidad, o ya está en este contenedor.'
                 : 'Ningún pallet libre con esos filtros. Pruebe con «Todas las familias» u otro almacén, o limpie el buscador.'}
             </p>
@@ -690,6 +696,67 @@ export function CargarLotes({
             </div>
           )}
 
+          {deOtros.length > 0 && (
+            <>
+              <div className="cargar-grupo" data-bloque="apartado-otros">
+                <div>
+                  <strong>Apartado para otros pedidos · {cifra(deOtros.length)} pallet{deOtros.length === 1 ? '' : 's'}</strong>
+                  <span>
+                    Comercial los apartó para el pedido de otro embarque. Si se cargan aquí, ese apartado
+                    <b> pasa a este embarque</b> y al otro pedido le falta esa cantidad: avise a Comercial.
+                  </span>
+                </div>
+              </div>
+              <div className="tabla-envoltorio">
+                <table className="datos" data-cuadro="apartado-otros">
+                  <thead>
+                    <tr>
+                      <th style={{ width: '2rem' }}></th>
+                      <th>Pallet</th><th>Producto</th><th>Almacén</th><th>Apartado para</th>
+                      <th className="num">Disponible</th><th className="num">Bultos</th><th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {deOtrosVistos.map((l) => {
+                      const k = claveDe(l);
+                      return (
+                        <tr key={k} data-elegido={(elegido && claveDe(elegido) === k) || marcados.has(k) ? 'si' : 'no'}>
+                          <td>
+                            <input type="checkbox" aria-label={`Marcar ${l.codigo_pallet}`}
+                                   checked={marcados.has(k)} onChange={() => marcar(l)} disabled={!cargable(l)} />
+                          </td>
+                          <CeldaPallet l={l} />
+                          <td style={{ fontSize: '.76rem' }}>{l.producto}</td>
+                          <td style={{ fontSize: '.74rem', whiteSpace: 'nowrap' }}>
+                            {donde(l)}
+                            {deOtraBodega(l) && <span className="cargar-otra" title="No es la bodega del embarque">otra bodega</span>}
+                          </td>
+                          <td style={{ fontSize: '.72rem', color: 'var(--atencion)' }}>{l.apartado_otro}</td>
+                          <td className="num mono">
+                            {cifra(l.kg_disponibles)} kg
+                            {l.kg_otro !== undefined && l.kg_otro < l.kg_disponibles - 0.5 && (
+                              <small style={{ display: 'block', fontSize: '.66rem', color: 'var(--tinta-3)' }}>
+                                {cifra(l.kg_otro)} apartados + {cifra(l.kg_disponibles - l.kg_otro)} libres
+                              </small>
+                            )}
+                          </td>
+                          <td className="num mono">{cifra(l.bultos_disponibles)}</td>
+                          <td>
+                            {cargable(l) ? (
+                              <button type="button" className="btn btn-sutil btn-chico" onClick={() => elegir(l)}>
+                                {elegido && claveDe(elegido) === k ? 'Elegido' : 'Elegir'}
+                              </button>
+                            ) : <span className="cargar-otra">Trasládelo primero</span>}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
           {elegido && (
             <div className="cargar-confirma">
               <label className="form-campo" style={{ maxWidth: '14rem' }}>
@@ -701,6 +768,14 @@ export function CargarLotes({
                   {cifra(bultos * elegido.kg_por_bulto, 1)} kg · sale de {donde(elegido)}
                 </small>
               </label>
+              {elegido.apartado_otro && (
+                <small className="form-campo" style={{ maxWidth: '26rem', color: 'var(--atencion)' }} data-bloque="apartado-otro">
+                  <span>
+                    Está apartado para <b>{elegido.apartado_otro}</b>. Al cargarlo, ese apartado pasa a este
+                    embarque; si después lo quita del contenedor, vuelve a {elegido.apartado_otro}.
+                  </span>
+                </small>
+              )}
               {elegido.partes && (
                 <small className="form-campo" style={{ maxWidth: '26rem' }} data-bloque="pallet-en-partes">
                   Pallet armado en {elegido.partes.length} fechas
