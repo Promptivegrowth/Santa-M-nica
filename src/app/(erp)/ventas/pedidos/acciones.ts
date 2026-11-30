@@ -27,6 +27,7 @@ import { columnasContacto, type ContactoDocumento } from '@/lib/contactoDocument
 import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servidor';
 import { revisarTipoCambio } from '@/lib/moneda';
 import { hoyEnLima } from '@/lib/fechas';
+import { limpiarSacos } from '@/lib/sacosAlternativosServidor';
 import { puedeVender, type Rol } from '@/lib/navegacion';
 import { nombreRol, listaDeRoles } from '@/lib/permisosVentas';
 import { obtenerTipoCambioSunat } from '@/lib/tipoCambioSunat';
@@ -44,6 +45,8 @@ export type LineaPedido = {
   precio_lista_tm: number;
   precio_tm: number;
   descuento_pct: number;
+  /** Otros pesos de saco que el cliente acepta (093), elegidos ya al registrar el pedido (Isaac, 30/11). */
+  sacos_alternativos_kg?: number[] | null;
 };
 
 export type DatosPedido = {
@@ -251,6 +254,7 @@ export async function crearPedidoDirecto(datos: DatosPedido): Promise<Resultado>
        * también lo tienen los pedidos que registra Comex, que no ve costos.
        */
       costo_estimado_tm: null,
+      sacos_alternativos_kg: limpiarSacos(l.sacos_alternativos_kg),
       orden: i + 1,
     }))
   );

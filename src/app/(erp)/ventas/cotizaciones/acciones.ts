@@ -31,6 +31,7 @@ import {
 import {
   plazoReferencia, diasDePlazos, textoCondicionPago, type FormaPago, type Prioridad,
 } from '@/lib/condicionesVenta';
+import { cotizacionConSacos, limpiarSacos } from '@/lib/sacosAlternativosServidor';
 
 /** Quienes cotizan: Gerencia, Operaciones y Comercial (Comex registra pedidos directos). */
 const COTIZAN: Rol[] = ['gerencia', 'operaciones', 'comercial'];
@@ -62,6 +63,11 @@ export type LineaCotizacion = {
   precio_lista_tm: number;
   precio_tm: number;
   descuento_pct: number;
+  /**
+   * Isaac (30/11) · Otros pesos de saco que el cliente acepta (096), como en
+   * el pedido (093). Sin el campo, la línea conserva lo que tenía.
+   */
+  sacos_alternativos_kg?: number[] | null;
 };
 
 
@@ -398,6 +404,7 @@ export async function crearCotizacion(datos: DatosCotizacion): Promise<Resultado
   }
 
   /* ---- Líneas ---- */
+  const conSacos = await cotizacionConSacos(supabase);
   const { error: errLin } = await supabase.from('cotizacion_lineas').insert(
     datos.lineas.map((l, i) => ({
       cotizacion_id: cot.id,
@@ -409,6 +416,8 @@ export async function crearCotizacion(datos: DatosCotizacion): Promise<Resultado
       // Trazabilidad del descuento: queda constancia de quién lo autorizó
       descuento_autorizado_por: descuentos.autorizadoPor[i],
       orden: i + 1,
+      //  096 · Los sacos alternativos, si la base ya tiene dónde guardarlos.
+      ...(conSacos ? { sacos_alternativos_kg: limpiarSacos(l.sacos_alternativos_kg) } : {}),
     }))
   );
 
@@ -816,6 +825,8 @@ export async function convertirEnPedido(
        */
       costo_estimado_tm: l.costo_estimado_tm ?? null,
       orden: i + 1,
+      //  096 · Los sacos alternativos elegidos al cotizar pasan al pedido (093).
+      sacos_alternativos_kg: limpiarSacos((l as { sacos_alternativos_kg?: unknown }).sacos_alternativos_kg),
     }))
   );
 
@@ -1025,8 +1036,9 @@ export async function actualizarCotizacion(
       .select('numero, estado, aprobada_en, cliente_id, destino_id, moneda, incoterm, forma_pago, adelanto_pct, vendedor_id, observaciones, modificacion_autorizada_en')
       .eq('id', id).maybeSingle(),
     supabase
+      //  Todas las columnas: con la 096 también los sacos alternativos que tenía.
       .from('cotizacion_lineas')
-      .select('sku_presentacion_id, cantidad_tm, precio_lista_tm, precio_tm, descuento_pct, descuento_autorizado_por, costo_estimado_tm, orden')
+      .select('*')
       .eq('cotizacion_id', id).order('orden'),
   ]);
   if (!cot) return { ok: false, mensaje: 'La cotización no existe.' };
@@ -1093,7 +1105,7 @@ export async function actualizarCotizacion(
 
   /* ---- 085 · Cotización aceptada con autorización: cotización y pedido, juntos ---- */
   if (aceptadaAutorizada) {
-    return guardarAceptadaAutorizada(supabase, id, String(cot.numero), cot as Record<string, unknown>, datos, condiciones.columnas, cambios, descuentos.autorizadoPor);
+    return guardarAceptadaAutorizada(supabase, id, String(cot.numero), cot as Record<string, unknown>, datos, condiciones.columnas, cambios, descuentos.autorizadoPor, previas);
   }
   const teniaFirma = Boolean(cot.aprobada_en) || ['aprobada', 'enviada'].includes(cot.estado as string);
   const anulaAprobacion = cambios.length > 0 && teniaFirma && (await aprobacionObligatoria());
@@ -1126,11 +1138,21 @@ export async function actualizarCotizacion(
     return { ok: false, mensaje: `${cot.numero} cambió mientras la editaba o su rol no puede modificarla. Vuelva a abrirla.` };
   }
 
+  const conSacos = await cotizacionConSacos(supabase);
   const filasLinea = (
-    lineas: { sku_presentacion_id: number; cantidad_tm: number; precio_lista_tm: number; precio_tm: number; descuento_pct: number }[],
+    lineas: { sku_presentacion_id: number; cantidad_tm: number; precio_lista_tm: number; precio_tm: number; descuento_pct: number; sacos_alternativos_kg?: unknown }[],
     autorizados: (string | null)[]
   ) =>
     lineas.map((l, i) => ({
+      /*
+       * 096 · Los sacos alternativos: los que manda el formulario; si no los
+       * manda, la línea del mismo producto conserva los que tenía.
+       */
+      ...(conSacos ? {
+        sacos_alternativos_kg: limpiarSacos(l.sacos_alternativos_kg !== undefined
+          ? l.sacos_alternativos_kg
+          : (previas.find((p) => Number(p.sku_presentacion_id) === Number(l.sku_presentacion_id)) as { sacos_alternativos_kg?: unknown } | undefined)?.sacos_alternativos_kg),
+      } : {}),
       cotizacion_id: id,
       sku_presentacion_id: l.sku_presentacion_id,
       cantidad_tm: l.cantidad_tm,
@@ -1231,6 +1253,8 @@ async function guardarAceptadaAutorizada(
   columnas: Record<string, unknown>,
   cambios: string[],
   autorizadoPor: (string | null)[],
+  /** Las líneas como estaban: para saber qué sacos alternativos cambiaron (096). */
+  previas: { sku_presentacion_id: number }[] = [],
 ): Promise<Resultado> {
   const todos = [...cambios, ...otrosCambios(antes, datos)];
   //  El certificado de captura (083, otra área) viaja si el formulario lo manda.
@@ -1275,6 +1299,29 @@ async function guardarAceptadaAutorizada(
   }
   await guardarCuentas(supabase, 'cotizacion_cuentas', 'cotizacion_id', id, datos.cuentas);
   const r = (data ?? {}) as { pedido_id?: number; numero_proforma?: string; contratos?: number };
+
+  /*
+   * 096 · Los sacos alternativos. La base rehace las líneas de la cotización
+   * (sin ellos) y actualiza las del pedido en su sitio (con los suyos). Se
+   * reponen en la cotización, y al pedido solo pasa lo que se cambió aquí:
+   * los que alguien puso en el pedido no se pisan.
+   */
+  if (await cotizacionConSacos(supabase)) {
+    const antes = (sku: number) => limpiarSacos(
+      (previas.find((p) => Number(p.sku_presentacion_id) === sku) as { sacos_alternativos_kg?: unknown } | undefined)?.sacos_alternativos_kg);
+    const { data: lineasPed } = r.pedido_id
+      ? await supabase.from('pedido_lineas').select('id, sku_presentacion_id').eq('pedido_id', Number(r.pedido_id))
+      : { data: [] };
+    for (const l of datos.lineas) {
+      const sku = Number(l.sku_presentacion_id);
+      const ahora = l.sacos_alternativos_kg !== undefined ? limpiarSacos(l.sacos_alternativos_kg) : antes(sku);
+      await supabase.from('cotizacion_lineas').update({ sacos_alternativos_kg: ahora })
+        .eq('cotizacion_id', id).eq('sku_presentacion_id', sku);
+      const cambio = JSON.stringify(ahora) !== JSON.stringify(antes(sku));
+      const lp = (lineasPed ?? []).find((x) => Number(x.sku_presentacion_id) === sku);
+      if (cambio && lp) await supabase.rpc('fijar_sacos_alternativos', { p_linea_id: Number(lp.id), p_kg: ahora ?? [] });
+    }
+  }
   //  Las cuentas que imprime la proforma también siguen a la cotización.
   if (r.pedido_id) await guardarCuentas(supabase, 'pedido_cuentas', 'pedido_id', Number(r.pedido_id), datos.cuentas);
 

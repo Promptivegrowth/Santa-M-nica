@@ -17,6 +17,8 @@
  * ============================================================================
  */
 import { crearClienteServidor } from '@/lib/supabase/servidor';
+import { traerTodo } from '@/lib/traerTodo';
+import { cotizacionConSacos } from '@/lib/sacosAlternativosServidor';
 import { diasDePlazos, type FormaPago } from '@/lib/condicionesVenta';
 
 /** Una persona de contacto del cliente, para dirigirle la cotización. */
@@ -52,6 +54,9 @@ export type UnidadVendible = {
   /** «placas», «IQF», «bloque»… Es como se pide el producto por teléfono. */
   congelamiento: string;
   disponible_kg: number;
+  /** El producto (SKU) y los kilos por saco: para ofrecer sacos alternativos (Isaac, 30/11). */
+  sku_id: number;
+  peso_bulto_kg: number;
 };
 
 /** Desenvuelve las relaciones anidadas, que Supabase devuelve como listas. */
@@ -85,11 +90,14 @@ export async function cargarCatalogoVenta() {
       .select('id, nombre, moneda, incoterm')
       .eq('activo', true)
       .order('vigente_desde', { ascending: false }),
-    supabase
+    /* Todas, sin el tope de 600 de antes: ya había 599 activas y la siguiente
+       habría desaparecido del buscador sin avisar (30/11). */
+    traerTodo<Record<string, unknown>>((d, h) => supabase
       .from('sku_presentaciones')
-      .select('id, skus(codigo, corte, especies(nombre), formatos(nombre)), presentaciones(codigo, descripcion, congelamiento)')
+      .select('id, sku_id, skus(codigo, corte, especies(nombre), formatos(nombre)), presentaciones(codigo, descripcion, congelamiento, peso_bulto_kg)')
       .eq('activo', true)
-      .limit(600),
+      .order('id')
+      .range(d, h)).then((data) => ({ data })),
     supabase
       .from('parametros')
       .select('clave, valor')
@@ -144,13 +152,19 @@ export async function cargarCatalogoVenta() {
       presentacion: [pres?.descripcion, pres?.codigo].filter(Boolean).join(' · '),
       congelamiento: String(pres?.congelamiento ?? ''),
       disponible_kg: stockPorUnidad.get(u.id as number) ?? 0,
+      sku_id: Number(u.sku_id),
+      peso_bulto_kg: Number(pres?.peso_bulto_kg ?? 0),
     };
   });
+
+  //  096 · ¿La cotización ya guarda sacos alternativos? (el pedido sí, desde la 093)
+  const sacosEnCotizacion = await cotizacionConSacos(supabase);
 
   const valor = (clave: string, defecto: number) =>
     Number((parametros ?? []).find((p) => p.clave === clave)?.valor ?? defecto);
 
   return {
+    sacosEnCotizacion,
     clientes: (clientes ?? []).map((c) => ({
       id: c.id as number,
       nombre: c.razon_social as string,

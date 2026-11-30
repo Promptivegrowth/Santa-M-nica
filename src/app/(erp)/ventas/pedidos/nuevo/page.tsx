@@ -83,6 +83,8 @@ export default async function PaginaNuevoPedido(props: PageProps<'/ventas/pedido
         puedeAutorizarDescuento={['gerencia', 'operaciones'].includes(rol)}
         clienteInicial={clienteInicial}
         numeroPropuesto={numeroPropuesto}
+        //  El pedido guarda sacos alternativos desde la 093 (Isaac, 30/11).
+        sacosAlternativos
       />
     </>
   );

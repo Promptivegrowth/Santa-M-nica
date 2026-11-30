@@ -30,6 +30,8 @@ import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servi
 import { CabeceraPagina } from '@/components/ui/Pagina';
 import { FormularioVenta, type DatosEdicion } from '@/components/ventas/FormularioVenta';
 import { cargarCatalogoVenta } from '@/lib/catalogoVenta';
+import { cotizacionConSacos } from '@/lib/sacosAlternativosServidor';
+import { leerSacosAlternativos } from '@/lib/sacosAlternativos';
 import { type Rol } from '@/lib/navegacion';
 import { puedeCotizar } from '@/lib/permisosVentas';
 import { aprobacionObligatoria } from '../../acciones';
@@ -65,7 +67,8 @@ export default async function PaginaEditarCotizacion(
       .single(),
     supabase
       .from('cotizacion_lineas')
-      .select('sku_presentacion_id, cantidad_tm, precio_lista_tm, precio_tm, descuento_pct, descuento_autorizado_por')
+      //  «*»: con la 096 trae también los sacos alternativos.
+      .select('*')
       .eq('cotizacion_id', cotId)
       .order('orden'),
     supabase.from('pedidos').select('id, numero_proforma').eq('cotizacion_id', cotId).maybeSingle(),
@@ -84,6 +87,20 @@ export default async function PaginaEditarCotizacion(
   }
 
   const cat = await cargarCatalogoVenta();
+  /*
+   * 096 · Los sacos alternativos (Isaac, 30/11). Solo se ofrecen si la base
+   * ya tiene la columna. En una cotización aceptada, la línea sin sacos toma
+   * los del pedido: son la misma venta y no debe parecer que no tiene.
+   */
+  const conSacos = await cotizacionConSacos(supabase);
+  const { data: sacosPedido } = conSacos && pedido
+    ? await supabase.from('pedido_lineas').select('sku_presentacion_id, sacos_alternativos_kg').eq('pedido_id', Number(pedido.id))
+    : { data: [] };
+  const sacosDe = (l: Record<string, unknown>) => {
+    const propios = leerSacosAlternativos(l.sacos_alternativos_kg);
+    if (propios.length) return propios;
+    return leerSacosAlternativos((sacosPedido ?? []).find((x) => Number(x.sku_presentacion_id) === Number(l.sku_presentacion_id))?.sacos_alternativos_kg);
+  };
 
   /* ¿Guardar un cambio comercial anularía la aprobación? La misma regla que el servidor. */
   const conFirma = !aceptadaAutorizada && exigeAprobacion && (Boolean(cot.aprobada_en) || ['aprobada', 'enviada'].includes(cot.estado as string));
@@ -130,6 +147,7 @@ export default async function PaginaEditarCotizacion(
       descuento_pct: Number(l.descuento_pct),
       //  Un descuento ya autorizado se respeta mientras no se suba (lo decide el servidor).
       descuento_autorizado_pct: l.descuento_autorizado_por ? Number(l.descuento_pct) : null,
+      ...(conSacos ? { sacos_alternativos_kg: sacosDe(l) } : {}),
     })),
   };
 
@@ -204,6 +222,7 @@ export default async function PaginaEditarCotizacion(
         topeDescuento={cat.topeDescuento}
         puedeAutorizarDescuento={['gerencia', 'operaciones'].includes(rol)}
         plazos={cat.plazos}
+        sacosAlternativos={conSacos}
       />
     </>
   );

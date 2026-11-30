@@ -30,6 +30,8 @@ import { veCostos, puedeVender, type Rol } from '@/lib/navegacion';
 import { ROLES_RECHAZAN_COTIZACION, motivoNoEliminarCotizacion, validezVencida, mensajeValidezVencida, puedeCotizar } from '@/lib/permisosVentas';
 import { DocumentosApagados, puedeDescargarDocumentos } from '../../DocumentosApagados';
 import { uno, campo } from '@/lib/relaciones';
+import { leerSacosAlternativos } from '@/lib/sacosAlternativos';
+import { etiquetaClave } from '@/lib/etiquetas';
 import { BloqueCondiciones } from '@/components/ventas/BloqueCondiciones';
 import { PanelDatosCliente } from '@/components/ventas/PanelDatosCliente';
 import { totalConImpuesto, diasDePlazos } from '@/lib/condicionesVenta';
@@ -302,7 +304,8 @@ async function CuerpoCotizacion({
 
   const { data: lineas } = await supabase
     .from('cotizacion_lineas')
-    .select('id, cantidad_tm, precio_lista_tm, precio_tm, descuento_pct, costo_estimado_tm, orden, sku_presentaciones(id, skus(codigo, corte, especies(nombre), formatos(nombre)), presentaciones(descripcion))')
+    //  «*»: con la 096 trae también los sacos alternativos de cada línea.
+    .select('*, sku_presentaciones(id, skus(codigo, corte, especies(nombre), formatos(nombre)), presentaciones(descripcion, congelamiento))')
     .eq('cotizacion_id', cotId)
     .order('orden');
 
@@ -563,7 +566,19 @@ async function CuerpoCotizacion({
                           {campo(sku, 'corte')}
                         </span>
                       </td>
-                      <td className="mono">{campo(sp?.presentaciones, 'descripcion')}</td>
+                      <td className="mono">
+                        {campo(sp?.presentaciones, 'descripcion')}
+                        <span style={{ display: 'block', color: 'var(--tinta-3)', fontSize: '.72rem', fontFamily: 'inherit' }}>
+                          {etiquetaClave(campo(sp?.presentaciones, 'congelamiento'))}
+                        </span>
+                        {/* 096 · Isaac (30/11): los otros sacos que acepta el cliente. */}
+                        {leerSacosAlternativos(l.sacos_alternativos_kg).length > 0 && (
+                          <span style={{ display: 'block', color: 'var(--acento)', fontSize: '.72rem', fontFamily: 'inherit' }}
+                                data-celda="sacos-alternativos">
+                            También acepta sacos de {leerSacosAlternativos(l.sacos_alternativos_kg).map((k) => `${num(k, k % 1 ? 1 : 0)} kg`).join(' / ')}
+                          </span>
+                        )}
+                      </td>
                       <td className="num">{num(l.cantidad_tm, 3)} TM</td>
                       {puedeVerImportes && (
                         <>

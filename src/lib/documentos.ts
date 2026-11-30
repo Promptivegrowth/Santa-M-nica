@@ -660,7 +660,8 @@ async function cargarCotizacion(id: number): Promise<Documento> {
       .single(),
     supabase
       .from('cotizacion_lineas')
-      .select(`cantidad_tm, precio_tm, descuento_pct, orden, ${CAMPOS_PRODUCTO}`)
+      //  «*»: con la 096 trae los sacos alternativos y la cotización los imprime como la proforma.
+      .select(`*, ${CAMPOS_PRODUCTO}`)
       .eq('cotizacion_id', id)
       .order('orden'),
     supabase.from('parametros').select('clave, valor').eq('clave', 'igv_porcentaje'),

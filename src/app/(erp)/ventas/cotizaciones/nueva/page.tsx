@@ -71,6 +71,7 @@ export default async function PaginaNuevaCotizacion(props: PageProps<'/ventas/co
         topeDescuento={cat.topeDescuento}
         puedeAutorizarDescuento={['gerencia', 'operaciones'].includes(rol)}
         plazos={cat.plazos}
+        sacosAlternativos={cat.sacosEnCotizacion}
         clienteInicial={clienteInicial}
       />
     </>

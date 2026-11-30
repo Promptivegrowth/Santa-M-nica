@@ -65,6 +65,8 @@ type Unidad = {
   presentacion: string;
   congelamiento: string;
   disponible_kg: number;
+  sku_id: number;
+  peso_bulto_kg: number;
 };
 
 type Opcion = { id: number; nombre: string; extra?: string };
@@ -104,6 +106,8 @@ type LineaUI = {
   consultando: boolean;
   /** Al editar: hasta qué % ya estaba autorizado el descuento de esta línea. */
   descuento_autorizado_pct?: number | null;
+  /** Otros pesos de saco que el cliente acepta (093/096, Isaac 30/11). */
+  sacos_alternativos_kg?: number[];
 };
 
 /**
@@ -152,6 +156,7 @@ export type DatosEdicion = {
      * que la marca «Requiere autorización» no debe asustar en esa línea.
      */
     descuento_autorizado_pct?: number | null;
+    sacos_alternativos_kg?: number[];
   }[];
 };
 
@@ -176,6 +181,48 @@ function resaltar(texto: string, busca: string): React.ReactNode {
 }
 
 const nuevaClave = () => Math.random().toString(36).slice(2, 9);
+
+/**
+ * SACOS ALTERNATIVOS DE UNA LÍNEA (Isaac, 30/11)
+ * Las mismas opciones que en el pedido (093): las otras presentaciones activas
+ * del mismo producto y el mismo congelamiento, por su peso de saco. La
+ * proforma y la cotización imprimen «*BAGS OF 16 KG/20 KG», y Almacén puede
+ * despachar con cualquiera de ellas.
+ */
+function SacosDeLinea({ unidad, unidades, marcados, onCambio }: {
+  unidad: Unidad;
+  unidades: Unidad[];
+  marcados: number[];
+  onCambio: (kg: number[]) => void;
+}) {
+  const opciones = new Map<number, string>();
+  for (const x of unidades) {
+    if (x.sku_id !== unidad.sku_id || x.congelamiento !== unidad.congelamiento) continue;
+    if (!(x.peso_bulto_kg > 0) || x.peso_bulto_kg === unidad.peso_bulto_kg || opciones.has(x.peso_bulto_kg)) continue;
+    opciones.set(x.peso_bulto_kg, x.presentacion.split(' · ')[0]);
+  }
+  //  Lo ya guardado se ve aunque esa presentación se haya desactivado después.
+  for (const k of marcados) if (!opciones.has(k)) opciones.set(k, '');
+  if (opciones.size === 0) return null;
+  const lista = [...opciones].sort(([a], [b]) => a - b);
+  return (
+    <span className="form-sacos" data-bloque="sacos-alternativos"
+          style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '.25rem .6rem', marginTop: '.3rem', fontSize: '.74rem' }}>
+      <span style={{ color: 'var(--tinta-3)' }}>
+        Saco de {num(unidad.peso_bulto_kg, unidad.peso_bulto_kg % 1 ? 1 : 0)} kg · también acepta:
+      </span>
+      {lista.map(([kg, desc]) => (
+        <label key={kg} style={{ display: 'inline-flex', alignItems: 'center', gap: '.2rem', whiteSpace: 'nowrap' }}
+               title="Otra presentación del mismo producto con la que se puede despachar">
+          <input type="checkbox" checked={marcados.includes(kg)}
+                 onChange={(e) => onCambio(e.target.checked ? [...marcados, kg].sort((a, b) => b - a) : marcados.filter((k) => k !== kg))} />
+          <span className="mono">{num(kg, kg % 1 ? 1 : 0)} KG</span>
+          {desc && <span style={{ color: 'var(--tinta-3)' }}>({desc})</span>}
+        </label>
+      ))}
+    </span>
+  );
+}
 /*
  * «Hoy» es el de LIMA, no el de UTC. Con toISOString(), de siete de la noche
  * en adelante el formulario ya vivía en el día siguiente: la fecha de
@@ -207,8 +254,15 @@ export function FormularioVenta({
   plazos = PLAZO_DIAS_DEFECTO,
   clienteInicial,
   numeroPropuesto = null,
+  sacosAlternativos = false,
 }: {
   modo: Modo;
+  /**
+   * Isaac (30/11) · Si cada línea puede decir qué otros sacos acepta el
+   * cliente («BAGS OF 20 KG/28 KG»). El pedido lo guarda desde la 093; la
+   * cotización, desde la 096. Sin la columna en la base, no se ofrece.
+   */
+  sacosAlternativos?: boolean;
   clientes: (Opcion & { pais: string; moneda: string; bloqueado: boolean; forma_pago?: FormaPago | null; adelanto_pct?: number | null; vendedor_id?: number | null })[];
   vendedores: Opcion[];
   destinos: (Opcion & { pais: string })[];
@@ -675,7 +729,9 @@ export function FormularioVenta({
     // Se descartan las tres ayudas de pantalla —la clave de React, el
     // disponible y el indicador de consulta en curso— porque son del
     // formulario, no del documento que se guarda.
-    const lineasLimpias = lineas.map(({ clave: _c, disponible_kg: _d, consultando: _q, descuento_autorizado_pct: _a, ...l }) => l);
+    const lineasLimpias = lineas.map(({ clave: _c, disponible_kg: _d, consultando: _q, descuento_autorizado_pct: _a, sacos_alternativos_kg: sacos, ...l }) =>
+      //  Sin la opción encendida no se mandan: el servidor conserva los que hubiera.
+      (sacosAlternativos ? { ...l, sacos_alternativos_kg: sacos ?? [] } : l));
 
     iniciar(async () => {
       //  076: un corte de red vuelve como mensaje en el formulario, sin perder lo escrito.
@@ -1454,7 +1510,14 @@ export function FormularioVenta({
                 {lineas.map((l, i) => {
                   const u = unidades.find((x) => x.id === l.sku_presentacion_id);
                   const importe = l.cantidad_tm * l.precio_tm * (1 - l.descuento_pct / 100);
-                  const excede = l.cantidad_tm * 1000 > l.disponible_kg;
+                  /* Isaac (30/11): con sacos alternativos, el stock de esas presentaciones
+                     (mismo producto y congelamiento) también sirve para esta línea. */
+                  const kgAlternativos = sacosAlternativos && u
+                    ? unidades.filter((x) => x.sku_id === u.sku_id && x.congelamiento === u.congelamiento && x.id !== u.id
+                        && (l.sacos_alternativos_kg ?? []).includes(x.peso_bulto_kg))
+                        .reduce((t, x) => t + x.disponible_kg, 0)
+                    : 0;
+                  const excede = l.cantidad_tm * 1000 > l.disponible_kg + kgAlternativos;
                   //  Por encima del tope, salvo que ya estuviera autorizado hasta ese % (al editar).
                   const descAlto = l.descuento_pct > topeDescuento
                     && !(l.descuento_autorizado_pct != null && l.descuento_pct <= l.descuento_autorizado_pct);
@@ -1467,6 +1530,14 @@ export function FormularioVenta({
                         <span style={{ color: 'var(--tinta-3)', fontSize: '.74rem' }}>
                           {u?.corte} · {u?.presentacion}
                         </span>
+                        {sacosAlternativos && u && (
+                          <SacosDeLinea
+                            unidad={u}
+                            unidades={unidades}
+                            marcados={l.sacos_alternativos_kg ?? []}
+                            onCambio={(kg) => actualizar(l.clave, { sacos_alternativos_kg: kg })}
+                          />
+                        )}
                       </td>
                       <td className="num">
                         <input
@@ -1481,6 +1552,11 @@ export function FormularioVenta({
                         <span style={{ color: excede ? 'var(--atencion)' : 'var(--tinta-3)' }}>
                           {tm(l.disponible_kg)} TM
                         </span>
+                        {kgAlternativos > 0 && (
+                          <><br /><small style={{ color: 'var(--tinta-3)', fontSize: '.7rem' }} title="Stock de los sacos alternativos marcados">
+                            + {tm(kgAlternativos)} TM en sacos alternativos
+                          </small></>
+                        )}
                         {excede && <><br /><span className="pill pill-atencion">Excede</span></>}
                       </td>
                       <td className="num">
