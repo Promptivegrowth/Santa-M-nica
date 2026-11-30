@@ -919,7 +919,8 @@ async function CuerpoPedido({
                       <td className="num" data-celda="libre">
                         {tm(libre?.mismo ?? 0)} TM
                         {libre && libre.otras > 0 && (
-                          <small style={{ display: 'block', fontSize: '.68rem', color: 'var(--tinta-3)' }}
+                          //  Hace salto de línea: en una sola línea ensanchaba la tabla y el panel de apartar se salía por la derecha.
+                          <small style={{ display: 'block', fontSize: '.68rem', color: 'var(--tinta-3)', whiteSpace: 'normal', maxWidth: '15rem', marginLeft: 'auto' }}
                                  title="Mismo código en otra presentación: se apartan con «Incluir SKU equivalentes»">
                             + {libre.otrasTexto}
                           </small>

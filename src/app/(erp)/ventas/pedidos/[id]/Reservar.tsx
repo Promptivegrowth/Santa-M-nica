@@ -282,16 +282,33 @@ export function FilaCobertura({
                       )}
                     </div>
 
-                    {/* 085 · Lo marcado: cuánto suma, cuánto cubre, y el botón. Va ENCIMA de la tabla
-                        (fija al desplazarse): con 60 pallets, abajo no se vería. */}
-                    {marcados.size > 0 && (() => {
+                    {/*
+                      085 · Lo marcado: cuánto suma, cuánto cubre, y el botón.
+                      Isaac (30/11): «que quede fijo para saber la cantidad exacta que
+                      se separa». Antes era sticky dentro del contenedor de la tabla de
+                      cobertura, que desplaza en horizontal y anulaba el sticky: al bajar
+                      se perdía. Ahora la lista de pallets desplaza en su propio recuadro
+                      y esta barra queda siempre a la vista encima, también sin marcados.
+                    */}
+                    {(() => {
                       const lista = opciones.candidatos.filter((l) => marcados.has(clave(l)));
                       const suma = lista.reduce((s, l) => s + l.disponible_kg, 0);
                       const cubre = Math.min(suma, opciones.faltaKg);
                       const eq = lista.filter((l) => l.equivalente).length;
+                      if (lista.length === 0) {
+                        return (
+                          <div className="reservar-confirma" data-bloque="marcados" data-marcados="0">
+                            <div className="reservar-campo">
+                              <span>
+                                <b>Ningún pallet marcado</b> · faltan <b>{cifra(opciones.faltaKg)} kg</b> por apartar
+                              </span>
+                              <small>Marque los pallets en la lista: aquí verá cuánto suman y cuánto cubren.</small>
+                            </div>
+                          </div>
+                        );
+                      }
                       return (
-                        <div className="reservar-confirma" data-bloque="marcados"
-                             style={{ position: 'sticky', top: '3.6rem', zIndex: 2, background: 'var(--superficie)' }}>
+                        <div className="reservar-confirma" data-bloque="marcados">
                           <div className="reservar-campo">
                             <span>
                               <b data-marcados={lista.length}>{lista.length} pallet{lista.length === 1 ? '' : 's'} marcado{lista.length === 1 ? '' : 's'}</b>
@@ -316,7 +333,9 @@ export function FilaCobertura({
                         </div>
                       );
                     })()}
-                    <div className="tabla-envoltorio" style={{ border: 'none', borderRadius: 0 }}>
+                    {/* La lista desplaza en su recuadro (encabezado fijo); la barra de arriba no se mueve. */}
+                    <div className="tabla-envoltorio" data-bloque="lista-pallets"
+                         style={{ border: 'none', borderRadius: 0, maxHeight: 'min(60vh, 34rem)', overflowY: 'auto' }}>
                       <table className="datos">
                         <thead>
                           <tr>
