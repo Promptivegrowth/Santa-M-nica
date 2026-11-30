@@ -37,6 +37,8 @@ const TIPOS: Record<string, { texto: string; tono: 'ok' | 'critico' | 'atencion'
   ajuste_negativo: { texto: 'Ajuste que resta', tono: 'atencion', signo: -1 },
   salida_merma: { texto: 'Merma', tono: 'critico', signo: -1 },
   salida_muestra: { texto: 'Muestra', tono: 'neutro', signo: -1 },
+  //  099 · Dany (30/11): sale a reproceso; vuelve como ingreso «REPROCESO».
+  salida_reproceso: { texto: 'Salida a reproceso', tono: 'atencion', signo: -1 },
 };
 const CLAVES = Object.keys(TIPOS);
 

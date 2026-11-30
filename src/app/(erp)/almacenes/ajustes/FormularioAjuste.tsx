@@ -62,6 +62,14 @@ const TIPOS: {
     boton: 'Registrar merma',
   },
   {
+    //  099 · Dany (30/11): salidas internas a reproceso. No son pérdida: lo
+    //  reprocesado vuelve como ingreso con MOTIVO INGRESO «REPROCESO».
+    valor: 'salida_reproceso', titulo: 'Salida a reproceso', signo: -1,
+    ayuda: 'Sale de cámara para reprocesarse. Lo reprocesado vuelve como ingreso con motivo «REPROCESO».',
+    roles: ['gerencia', 'operaciones', 'almacen'], porQueNo: 'Las salidas a reproceso las registran Gerencia, Operaciones o Almacén.',
+    boton: 'Registrar salida a reproceso',
+  },
+  {
     valor: 'salida_muestra', titulo: 'Muestra', signo: -1,
     ayuda: 'Sale para análisis: SGS, Intertek o control de producto terminado.',
     roles: ['gerencia', 'operaciones', 'almacen', 'calidad'], porQueNo: '',

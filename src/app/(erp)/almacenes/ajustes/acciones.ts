@@ -32,10 +32,10 @@ import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servi
 import { uno, campo } from '@/lib/relaciones';
 import { NOMBRE_ROL, type Rol } from '@/lib/navegacion';
 
-export type TipoAjuste = 'ajuste_positivo' | 'ajuste_negativo' | 'salida_merma' | 'salida_muestra';
+export type TipoAjuste = 'ajuste_positivo' | 'ajuste_negativo' | 'salida_merma' | 'salida_muestra' | 'salida_reproceso';
 
 /* No se exporta: un archivo 'use server' solo puede exportar funciones. */
-const TIPOS_AJUSTE: TipoAjuste[] = ['ajuste_positivo', 'ajuste_negativo', 'salida_merma', 'salida_muestra'];
+const TIPOS_AJUSTE: TipoAjuste[] = ['ajuste_positivo', 'ajuste_negativo', 'salida_merma', 'salida_muestra', 'salida_reproceso'];
 
 /** Los roles que pueden entrar al formulario (cada uno ve lo que le toca). */
 const PUEDEN_REGISTRAR = ['gerencia', 'operaciones', 'almacen', 'calidad'];
@@ -87,6 +87,7 @@ const NOMBRE: Record<TipoAjuste, string> = {
   ajuste_negativo: 'Ajuste que resta',
   salida_merma: 'Merma',
   salida_muestra: 'Muestra',
+  salida_reproceso: 'Salida a reproceso',
 };
 
 const bultos = (n: number) => `${n} bulto${n === 1 ? '' : 's'}`;

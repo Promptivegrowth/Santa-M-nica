@@ -21,7 +21,7 @@ export const metadata: Metadata = { title: 'Registrar ajuste' };
 export const dynamic = 'force-dynamic';
 
 const PUEDEN = ['gerencia', 'operaciones', 'almacen', 'calidad'];
-const TIPOS: TipoAjuste[] = ['ajuste_positivo', 'ajuste_negativo', 'salida_merma', 'salida_muestra'];
+const TIPOS: TipoAjuste[] = ['ajuste_positivo', 'ajuste_negativo', 'salida_merma', 'salida_muestra', 'salida_reproceso'];
 
 export default async function PaginaNuevoAjuste(props: PageProps<'/almacenes/ajustes/nuevo'>) {
   const usuario = await obtenerUsuarioActual();
