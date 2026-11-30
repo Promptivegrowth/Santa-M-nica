@@ -242,7 +242,8 @@ export function FilaCobertura({
                   <input type="checkbox" name="equivalentes" checked={equivalentes} disabled={cargando}
                          onChange={(e) => { setEquivalentes(e.target.checked); abrir(e.target.checked); }} />
                   <span>
-                    Incluir <b>SKU equivalentes</b> · misma especie y mismo corte, otra presentación o formato.
+                    Incluir <b>SKU equivalentes</b> · misma especie y mismo corte, otra presentación o formato, y los
+                    equivalentes declarados en la ficha del producto (por ejemplo Filete B ↔ Filete L-P).
                     Queda registrado qué se pidió y qué se apartó.
                   </span>
                 </label>

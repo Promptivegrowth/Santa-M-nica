@@ -42,6 +42,7 @@ import { SacosAlternativos } from './SacosAlternativos';
 import { leerSacosAlternativos } from '@/lib/sacosAlternativos';
 import { uno, campo } from '@/lib/relaciones';
 import { traerTodo } from '@/lib/traerTodo';
+import { equivalentesDeclarados } from '@/lib/equivalentesSku';
 import { etiquetaClave } from '@/lib/etiquetas';
 import { lugarDe } from '@/lib/bodegasSalida';
 import { BotonFacturar } from './Facturar';
@@ -376,8 +377,11 @@ async function CuerpoPedido({
   const libreDeLinea = new Map<number, { mismo: number; otras: number; otrasTexto: string }>();
   if ((pestana === 'disponibilidad' || pestana === 'faltantes') && skuIds.length) {
     const esNacional = pedido.tipo_despacho === 'mercado_nacional';
+    //  098 · También lo libre de los equivalentes declarados («Filete B» ↔ «Filete L-P»).
+    const declarados = await equivalentesDeclarados(supabase, skuIds);
+    const todosSku = [...new Set([...skuIds, ...[...declarados.values()].flat()])];
     const { data: hermanas } = await supabase.from('sku_presentaciones')
-      .select('id, sku_id, presentaciones(descripcion, congelamiento)').in('sku_id', skuIds);
+      .select('id, sku_id, presentaciones(descripcion, congelamiento), skus(codigo, corte)').in('sku_id', todosSku);
     const spIds = (hermanas ?? []).map((h) => Number(h.id));
     const stockLibre = spIds.length
       ? await traerTodo<{ sku_presentacion_id: number; disponible_kg: number }>((d, h) => {
@@ -393,14 +397,17 @@ async function CuerpoPedido({
     }
     for (const l of lineas ?? []) {
       const sp = uno(l.sku_presentaciones);
-      const otras = (hermanas ?? []).filter((h) => Number(h.sku_id) === Number(sp?.sku_id) && Number(h.id) !== Number(sp?.id));
+      const eqs = declarados.get(Number(sp?.sku_id)) ?? [];
+      const otras = (hermanas ?? []).filter((h) => (Number(h.sku_id) === Number(sp?.sku_id) || eqs.includes(Number(h.sku_id))) && Number(h.id) !== Number(sp?.id));
       const porPres = new Map<string, number>();
       for (const h of otras) {
         const kg = librePorSp.get(Number(h.id)) ?? 0;
         if (kg <= 0) continue;
         const pr = uno(h.presentaciones);
         //  Placas y túnel son productos distintos para Almacén: no se suman juntos.
-        const pres = `${pr?.descripcion ?? '—'} ${etiquetaClave(pr?.congelamiento as string | undefined).toLowerCase()}`;
+        const otroSku = Number(h.sku_id) !== Number(sp?.sku_id) ? uno(h.skus) : null;
+        const pres = (otroSku ? `equivalente ${otroSku.codigo} ${otroSku.corte} ` : '') +
+          `${pr?.descripcion ?? '—'} ${etiquetaClave(pr?.congelamiento as string | undefined).toLowerCase()}`;
         porPres.set(pres, (porPres.get(pres) ?? 0) + kg);
       }
       libreDeLinea.set(Number(l.id), {

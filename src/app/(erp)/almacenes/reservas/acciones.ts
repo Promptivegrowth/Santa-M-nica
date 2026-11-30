@@ -22,6 +22,7 @@
 import { revalidatePath } from 'next/cache';
 import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servidor';
 import { traerTodo } from '@/lib/traerTodo';
+import { equivalentesDeclarados } from '@/lib/equivalentesSku';
 import {
   ROLES_APARTAN_STOCK, ROLES_LIBERAN_CUALQUIER_RESERVA, puedeApartarStock, motivoNoLiberar,
   nombreRol, listaDeRoles,
@@ -192,6 +193,9 @@ export type DatosReserva = {
  * cliente compra. Cambia la presentación, el formato o la talla, que es lo que
  * Comercial puede acordar con él. Un pallet de merluza nunca es equivalente a
  * una línea de pota.
+ *
+ * O un equivalente DECLARADO en la ficha del producto (098, Isaac 30/11):
+ * «Filete B» ↔ «Filete L-P», el mismo producto con otro nombre.
  */
 async function sonEquivalentes(
   supabase: Awaited<ReturnType<typeof crearClienteServidor>>,
@@ -200,17 +204,20 @@ async function sonEquivalentes(
 ): Promise<{ ok: boolean; pedidoTexto: string; ofrecidoTexto: string }> {
   const { data } = await supabase
     .from('sku_presentaciones')
-    .select('id, skus(codigo, corte, especie_id), presentaciones(descripcion)')
+    .select('id, sku_id, skus(codigo, corte, especie_id), presentaciones(descripcion)')
     .in('id', [pedido, ofrecido]);
   const de = (id: number) => {
     const f = (data ?? []).find((x) => Number(x.id) === id);
     const s = Array.isArray(f?.skus) ? f.skus[0] : f?.skus;
     const pr = Array.isArray(f?.presentaciones) ? f.presentaciones[0] : f?.presentaciones;
-    return { especie: s?.especie_id, corte: String(s?.corte ?? '').trim().toLowerCase(), texto: `${s?.codigo ?? '?'} ${pr?.descripcion ?? ''}`.trim() };
+    return { sku: Number(f?.sku_id), especie: s?.especie_id, corte: String(s?.corte ?? '').trim().toLowerCase(), texto: `${s?.codigo ?? '?'} ${pr?.descripcion ?? ''}`.trim() };
   };
   const a = de(pedido);
   const b = de(ofrecido);
-  return { ok: !!a.especie && a.especie === b.especie && a.corte === b.corte, pedidoTexto: a.texto, ofrecidoTexto: b.texto };
+  const mismoCorte = !!a.especie && a.especie === b.especie && a.corte === b.corte;
+  const declarados = mismoCorte ? new Map<number, number[]>() : await equivalentesDeclarados(supabase, [a.sku]);
+  const declarado = !!a.especie && a.especie === b.especie && (declarados.get(a.sku) ?? []).includes(b.sku);
+  return { ok: mismoCorte || declarado, pedidoTexto: a.texto, ofrecidoTexto: b.texto };
 }
 
 /** Cifra con separador de miles, para los mensajes. */
@@ -328,7 +335,7 @@ export async function crearReserva(d: DatosReserva): Promise<ResultadoReserva> {
       return {
         ok: false,
         mensaje: `El pallet ${pallet} (${eq.ofrecidoTexto}) no es equivalente a lo pedido (${eq.pedidoTexto}): ` +
-          'tiene que ser la misma especie y el mismo corte.',
+          'tiene que ser la misma especie y el mismo corte, o un equivalente declarado en la ficha del producto.',
       };
     }
     notaEquivalente = `SKU equivalente: se pidió ${eq.pedidoTexto} y se apartó ${eq.ofrecidoTexto}.`;
@@ -484,9 +491,17 @@ export async function lotesParaLinea(
   const esNacional = (pedido as { tipo_despacho?: string } | null)?.tipo_despacho === 'mercado_nacional';
   /*
    * Los productos que sirven: el pedido y, si se piden, sus equivalentes
-   * —misma especie y mismo corte—. Se traen con su presentación para saber
-   * los kilos por bulto de cada uno, que no tienen por qué ser los mismos.
+   * —misma especie y mismo corte, y los declarados en la ficha del producto
+   * (098: «Filete B» ↔ «Filete L-P»)—. Se traen con su presentación para
+   * saber los kilos por bulto de cada uno, que no tienen por qué ser los mismos.
    */
+  const declarados = (await equivalentesDeclarados(supabase, [Number(sp?.sku_id)])).get(Number(sp?.sku_id)) ?? [];
+  const { data: deDeclarados } = conEquivalentes && declarados.length
+    ? await supabase
+        .from('sku_presentaciones')
+        .select('id, skus!inner(codigo, corte, especie_id), presentaciones(descripcion, peso_bulto_kg)')
+        .in('sku_id', declarados)
+    : { data: [] };
   const { data: candidatosSku } = conEquivalentes
     ? await supabase
         .from('sku_presentaciones')
@@ -497,11 +512,14 @@ export async function lotesParaLinea(
         .from('sku_presentaciones')
         .select('id, skus!inner(codigo, corte, especie_id), presentaciones(descripcion, peso_bulto_kg)')
         .eq('id', Number(linea.sku_presentacion_id));
-  const infoSku = new Map((candidatosSku ?? []).map((x) => {
+  const infoSku = new Map([...(candidatosSku ?? []), ...(deDeclarados ?? [])].map((x) => {
     const s = Array.isArray(x.skus) ? x.skus[0] : x.skus;
     const pr = Array.isArray(x.presentaciones) ? x.presentaciones[0] : x.presentaciones;
     return [Number(x.id), {
-      texto: `${s?.codigo ?? ''} · ${pr?.descripcion ?? ''}`,
+      //  Un equivalente de otro corte lo dice: «183 "L-P" 2000-4000 · 3 X 7.5 KG».
+      texto: String(s?.corte ?? '').trim().toLowerCase() === String(sku?.corte ?? '').trim().toLowerCase()
+        ? `${s?.codigo ?? ''} · ${pr?.descripcion ?? ''}`
+        : `${s?.codigo ?? ''} ${s?.corte ?? ''} · ${pr?.descripcion ?? ''}`,
       kgBulto: Number(pr?.peso_bulto_kg ?? 0) || kgPorBulto,
     }];
   }));
@@ -565,7 +583,8 @@ export async function lotesParaLinea(
   let enOtras = '';
   if (!conEquivalentes && faltaKg > totalDisponible) {
     const { data: hermanas } = await supabase.from('sku_presentaciones')
-      .select('id, presentaciones(descripcion, congelamiento)').eq('sku_id', Number(sp?.sku_id)).neq('id', Number(linea.sku_presentacion_id));
+      .select('id, presentaciones(descripcion, congelamiento), skus(codigo, corte)')
+      .in('sku_id', [Number(sp?.sku_id), ...declarados]).neq('id', Number(linea.sku_presentacion_id));
     const ids = (hermanas ?? []).map((x) => Number(x.id));
     if (ids.length) {
       let q = supabase.from('v_stock_lote').select('sku_presentacion_id, disponible_kg').in('sku_presentacion_id', ids).gt('disponible_kg', 0);
@@ -575,11 +594,14 @@ export async function lotesParaLinea(
       for (const o of otras ?? []) {
         const h = (hermanas ?? []).find((x) => Number(x.id) === Number(o.sku_presentacion_id));
         const pr = Array.isArray(h?.presentaciones) ? h?.presentaciones[0] : h?.presentaciones;
-        const nombre = `${pr?.descripcion ?? '—'} ${String(pr?.congelamiento ?? '').replace('tunel', 'túnel')}`.trim();
+        const sh = Array.isArray(h?.skus) ? h?.skus[0] : h?.skus;
+        //  Del equivalente declarado se dice cuál es: «183 "L-P" 2000-4000 3 X 7.5 KG placas».
+        const otroSku = sh && sh.codigo !== sku?.codigo ? `el equivalente ${sh.codigo} ${sh.corte} ` : '';
+        const nombre = `${otroSku}${pr?.descripcion ?? '—'} ${String(pr?.congelamiento ?? '').replace('tunel', 'túnel')}`.trim();
         porPres.set(nombre, (porPres.get(nombre) ?? 0) + Number(o.disponible_kg));
       }
       if (porPres.size) {
-        enOtras = ' Del mismo código hay ' +
+        enOtras = ' Del mismo código o sus equivalentes hay ' +
           [...porPres].map(([p, kg]) => `${kg.toLocaleString('es-PE', { maximumFractionDigits: 0 })} kg en ${p}`).join(' y ') +
           ': para verlos, marque «Incluir SKU equivalentes».';
       }

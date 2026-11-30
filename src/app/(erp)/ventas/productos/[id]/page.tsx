@@ -28,6 +28,8 @@ import { puedeCotizar } from '@/lib/permisosVentas';
 import { uno, campo } from '@/lib/relaciones';
 import { AccionesMaestro } from '@/components/ui/AccionesMaestro';
 import { cambiarEstadoProducto, eliminarProducto } from '../accionesMaestro';
+import { EquivalentesProducto, type ProductoEquivalente } from './EquivalentesProducto';
+import { equivalentesDeclarados, hayEquivalentesDeclarados } from '@/lib/equivalentesSku';
 
 export const dynamic = 'force-dynamic';
 
@@ -49,7 +51,7 @@ export default async function FichaProducto(props: PageProps<'/ventas/productos/
   const [{ data: u }, usuarioActual] = await Promise.all([
     supabase
       .from('sku_presentaciones')
-      .select('id, activo, skus(id, codigo, corte, clasificacion_comercial, empaque, vida_util_meses, activo, nombre_comercial_en, nombre_comercial_es, especies(nombre), formatos(nombre, descripcion_en, descripcion_es)), presentaciones(codigo, descripcion, congelamiento, peso_bulto_kg)')
+      .select('id, activo, skus(id, codigo, corte, especie_id, clasificacion_comercial, empaque, vida_util_meses, activo, nombre_comercial_en, nombre_comercial_es, especies(nombre), formatos(nombre, descripcion_en, descripcion_es)), presentaciones(codigo, descripcion, congelamiento, peso_bulto_kg)')
       .eq('id', unidadId)
       .single(),
     obtenerUsuarioActual(),
@@ -142,6 +144,23 @@ async function CuerpoProducto({
   const supabase = await crearClienteServidor();
   const usuario = await obtenerUsuarioActual();
   const puedeVerImportes = veCostos((usuario?.rol ?? 'consulta') as Rol);
+
+  /* 098 · Isaac (30/11): los equivalentes declarados del producto (Filete B ↔ Filete L-P). */
+  const skuId = Number(sku?.id);
+  const conEquivalentes = skuId > 0 && await hayEquivalentesDeclarados(supabase);
+  const idsEq = conEquivalentes ? ((await equivalentesDeclarados(supabase, [skuId])).get(skuId) ?? []) : [];
+  const [{ data: skusEq }, { data: presEq }, { data: mismaEspecie }] = conEquivalentes
+    ? await Promise.all([
+        idsEq.length ? supabase.from('skus').select('id, codigo, corte').in('id', idsEq).order('codigo') : Promise.resolve({ data: [] }),
+        idsEq.length ? supabase.from('sku_presentaciones').select('id, sku_id').in('sku_id', idsEq).eq('activo', true).order('id') : Promise.resolve({ data: [] }),
+        supabase.from('skus').select('id, codigo, corte').eq('especie_id', Number(sku?.especie_id)).eq('activo', true).neq('id', skuId).order('codigo'),
+      ])
+    : [{ data: [] }, { data: [] }, { data: [] }];
+  const equivalentes: ProductoEquivalente[] = ((skusEq ?? []) as { id: number; codigo: string; corte: string }[]).map((x) => {
+    const unidad = ((presEq ?? []) as { id: number; sku_id: number }[]).find((u) => Number(u.sku_id) === Number(x.id));
+    return { id: Number(x.id), codigo: String(x.codigo), corte: String(x.corte ?? ''), href: unidad ? `/ventas/productos/${unidad.id}` : null };
+  });
+  const puedeEditarEq = ['gerencia', 'operaciones', 'comercial'].includes(usuario?.rol ?? '');
 
   const [{ data: stock }, { data: precios }, { data: lotes }, { data: ventas }] = await Promise.all([
     supabase
@@ -277,6 +296,21 @@ async function CuerpoProducto({
           )}
         </Panel>
       </div>
+
+      {/* ---- 098 · Equivalentes declarados (Isaac, 30/11) ---- */}
+      {conEquivalentes && (
+        <Panel titulo={`Equivalentes · ${equivalentes.length}`} className="mb-espacio">
+          <div style={{ padding: '1rem' }}>
+            <EquivalentesProducto
+              skuId={skuId}
+              actuales={equivalentes}
+              opciones={((mismaEspecie ?? []) as { id: number; codigo: string; corte: string }[])
+                .map((x) => ({ id: Number(x.id), codigo: String(x.codigo), corte: String(x.corte ?? '') }))}
+              puede={puedeEditarEq}
+            />
+          </div>
+        </Panel>
+      )}
 
       {/* ---- Precios ---- */}
       {puedeVerImportes && (

@@ -329,6 +329,38 @@ export async function cambiarEstadoProducto(id: number, activo: boolean): Promis
 }
 
 /* ==========================================================================
+   EQUIVALENTES (098, Isaac 30/11)
+   --------------------------------------------------------------------------
+   «Filete B» ↔ «Filete L-P»: el mismo producto con otro nombre. Al
+   comprometer, «Incluir SKU equivalentes» ofrece también sus pallets; el
+   pedido sigue diciendo lo que pidió el cliente. La base lo guarda en los dos
+   sentidos y solo dentro de la misma especie (fijar_sku_equivalentes).
+   ========================================================================== */
+export async function fijarEquivalentes(skuId: number, equivalentes: number[]): Promise<Resultado> {
+  const permiso = await autorizar(PUEDEN_EDITAR);
+  if (permiso.error) return { ok: false, mensaje: permiso.error };
+
+  const supabase = await crearClienteServidor();
+  const ids = [...new Set(equivalentes.map(Number).filter((x) => x > 0 && x !== skuId))];
+  const { error } = await supabase.rpc('fijar_sku_equivalentes', { p_sku: skuId, p_equivalentes: ids });
+  if (error) return { ok: false, mensaje: motivoDeLaBase(error.message, 'guardar los equivalentes') };
+
+  const { data: nombres } = ids.length
+    ? await supabase.from('skus').select('codigo, corte').in('id', ids).order('codigo')
+    : { data: [] };
+  refrescar(skuId);
+  revalidatePath('/ventas/productos');
+  revalidatePath('/ventas/pedidos');
+  return {
+    ok: true,
+    id: skuId,
+    mensaje: ids.length
+      ? `Equivalentes guardados: ${(nombres ?? []).map((n) => `${n.codigo} ${n.corte}`).join(', ')}. También quedan en la ficha de cada uno.`
+      : 'Este producto ya no tiene equivalentes declarados.',
+  };
+}
+
+/* ==========================================================================
    BORRAR DE VERDAD
    ========================================================================== */
 
