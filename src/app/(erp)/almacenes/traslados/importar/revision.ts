@@ -4,10 +4,11 @@
  * ============================================================================
  *  Cada fila del Excel es un pallet que se mueve. Aquí se busca el pallet por
  *  su código, las bodegas por su nombre, se calculan bultos y kilos si vienen
- *  vacíos (va todo lo disponible), y se le aplica la MISMA regla que al
- *  formulario «Nuevo traslado» (registro.ts, problemaLinea): saldo en el
- *  origen, ni apartado ni bloqueado por Calidad, que no vaya ya en otro
- *  traslado. Además, que el pallet no se repita en el archivo.
+ *  vacíos (va el pallet entero), y se le aplica la regla del formulario
+ *  «Nuevo traslado» (registro.ts, problemaLinea): saldo en el origen, sin
+ *  bloqueo de Calidad, que no vaya ya en otro traslado. Lo apartado para un
+ *  pedido SÍ se traslada: ya ocurrió, y la reserva viaja con el pallet (097,
+ *  Dany 30/11). Además, que el pallet no se repita en el archivo.
  *
  *  079 · Son traslados YA HECHOS: la fecha es obligatoria, de hoy hacia
  *  atrás y no antes de que el pallet se produjera; la guía va con su fila.
@@ -18,7 +19,7 @@
 import { normalizarTexto, leerNumero, leerFecha } from '@/lib/importacionExcel';
 import { hoyEnLima } from '@/lib/fechas';
 import {
-  cargarContextoTraslado, problemaLinea, bultosDisponibles, kgPorBulto,
+  cargarContextoTraslado, problemaLinea, kgPorBulto,
   type ClienteBase, type ContextoTraslado, type LineaTraslado,
 } from '../registro';
 import type { ErrorColumna, EstadoFila } from '../../ingresos/importar/columnas';
@@ -124,7 +125,9 @@ export function interpretarFilaTraslado(v: Record<string, string>, ctx: Contexto
         mal('codigo_pallet', `Hay ${enOrigen.length} pallets con el código ${codigo} en ${nombre(origen)}: trasládelos desde «Nuevo traslado», donde se distinguen.`);
       } else {
         const s = ctx.stock.get(`${enOrigen[0]}-${origen}`)!;
-        const dispB = bultosDisponibles(s);
+        /* Dany 30/11: el traslado ya ocurrió, así que cuenta lo que hay en el
+           origen, apartado o no: lo apartado viaja con su reserva (097). */
+        const dispB = s.fisico_bultos;
         const porBulto = kgPorBulto(s);
         let bultos = v.bultos?.trim() ? leerNumero(v.bultos) : NaN;
         let kilos = v.kilos?.trim() ? leerNumero(v.kilos) : NaN;
@@ -135,10 +138,9 @@ export function interpretarFilaTraslado(v: Record<string, string>, ctx: Contexto
            solo kilos, los bultos que corresponden. */
         if (!v.bultos?.trim() && !v.kilos?.trim()) {
           bultos = dispB;
-          kilos = dispB === s.fisico_bultos ? Math.min(s.disponible_kg, s.fisico_kg) : dispB * porBulto;
+          kilos = s.fisico_kg;
         } else if (v.bultos?.trim() && !v.kilos?.trim() && !Number.isNaN(bultos)) {
           kilos = bultos === s.fisico_bultos ? s.fisico_kg : bultos * porBulto;
-          if (bultos === dispB) kilos = Math.min(kilos, s.disponible_kg);
         } else if (!v.bultos?.trim() && v.kilos?.trim() && !Number.isNaN(kilos)) {
           bultos = Math.max(1, Math.round(kilos / (porBulto || 1)));
         }
@@ -149,10 +151,10 @@ export function interpretarFilaTraslado(v: Record<string, string>, ctx: Contexto
         }
         if (!Number.isNaN(bultos) && !Number.isNaN(kilos)) {
           linea = { lote_id: s.lote_id, bultos, peso_kg: Math.round(kilos * 1000) / 1000 };
-          const p = problemaLinea(linea, origen, ctx, nombre(origen));
+          const p = problemaLinea(linea, origen, ctx, nombre(origen), { yaHecho: true });
           if (p) {
             const columna = p.campo === 'pallet' ? 'codigo_pallet' : p.campo;
-            mal(columna, p.mensaje + (p.campo !== 'pallet' ? ` Disponible: ${dispB} bultos · ${kg1(s.disponible_kg)} kg.` : ''));
+            mal(columna, p.mensaje + (p.campo !== 'pallet' ? ` En ${nombre(origen)}: ${dispB} bultos · ${kg1(s.fisico_kg)} kg.` : ''));
           }
         }
       }

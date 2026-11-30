@@ -267,7 +267,7 @@ export async function validarYRegistrarTraslados(importacionId: number): Promise
     //  Última comprobación por línea, con la regla común.
     const buenas: typeof g.filas = [];
     for (const x of g.filas) {
-      const p = problemaLinea(x.l, g.origen, ctx, nombre(g.origen));
+      const p = problemaLinea(x.l, g.origen, ctx, nombre(g.origen), { yaHecho: true });
       if (p) {
         fallidas++; procesadas++;
         cambios.push({ id: x.f.id, cambio: { estado: 'con_error', errores: [{ columna: 'codigo_pallet', mensaje: p.mensaje }] } });

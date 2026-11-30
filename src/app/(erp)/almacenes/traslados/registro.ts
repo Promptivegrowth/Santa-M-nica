@@ -13,6 +13,10 @@
  *    · que no vaya ya en otro traslado que todavía no sale (borrador o
  *      autorizado): pedirlo dos veces es mover dos veces lo mismo.
  *
+ *  TRASLADO YA HECHO (importación, Dany 30/11): ahí no se compara contra lo
+ *  disponible sino contra lo que hay FÍSICAMENTE. El pallet ya está en el
+ *  destino; si estaba apartado para un pedido, la reserva viaja con él (097).
+ *
  *  Y el alta (número, cabecera y líneas) también es una sola: insertarTraslado.
  *  Nace en BORRADOR y sigue su circuito normal (autorizar, despachar, recibir).
  *  La base revisa además cada línea por su cuenta (069).
@@ -95,7 +99,9 @@ export function problemaLinea(
   l: LineaTraslado,
   origenId: number,
   ctx: ContextoTraslado,
-  nombreOrigen = 'la bodega de origen'
+  nombreOrigen = 'la bodega de origen',
+  /** Traslado que YA ocurrió (importación): lo apartado viaja con su reserva (097). */
+  opciones: { yaHecho?: boolean } = {}
 ): { campo: 'pallet' | 'bultos' | 'kilos'; mensaje: string } | null {
   const s = ctx.stock.get(`${l.lote_id}-${origenId}`);
   if (!s || s.fisico_kg <= 0.001) {
@@ -104,7 +110,7 @@ export function problemaLinea(
   if (s.bloqueado_kg > 0) {
     return { campo: 'pallet', mensaje: `El pallet ${s.codigo_pallet} está bloqueado por Calidad y no puede moverse de bodega hasta que lo liberen.` };
   }
-  if (s.disponible_kg <= 0.001) {
+  if (!opciones.yaHecho && s.disponible_kg <= 0.001) {
     return { campo: 'pallet', mensaje: `El pallet ${s.codigo_pallet} está apartado entero para pedidos: no tiene nada disponible para trasladar.` };
   }
   const p = ctx.pendientes.get(l.lote_id);
@@ -119,7 +125,10 @@ export function problemaLinea(
     return { campo: 'bultos', mensaje: 'Los bultos tienen que ser un número entero mayor que cero.' };
   }
   if (!(l.peso_kg > 0)) return { campo: 'kilos', mensaje: 'Los kilos tienen que ser mayores que cero.' };
-  if (l.peso_kg > s.disponible_kg + 0.001) {
+  if (opciones.yaHecho && l.peso_kg > s.fisico_kg + 0.001) {
+    return { campo: 'kilos', mensaje: `Del pallet ${s.codigo_pallet} hay ${kg1(s.fisico_kg)} kg en ${nombreOrigen} y quiere mover ${kg1(l.peso_kg)} kg.` };
+  }
+  if (!opciones.yaHecho && l.peso_kg > s.disponible_kg + 0.001) {
     return {
       campo: 'kilos',
       mensaje: `Del pallet ${s.codigo_pallet} hay ${kg1(s.disponible_kg)} kg disponibles y quiere mover ${kg1(l.peso_kg)} kg. ` +
@@ -202,6 +211,11 @@ export async function insertarTraslado(
 }
 
 /** Todos los pallets con algo disponible, de todas las bodegas (para la plantilla). */
+/**
+ * Los pallets que se pueden poner en un traslado YA HECHO: todo lo que hay
+ * físicamente y no está bloqueado por Calidad, apartado o no (Dany 30/11: lo
+ * apartado viaja con su reserva, 097).
+ */
 export async function palletsDisponibles(supabase: ClienteBase) {
   return traerTodo<{
     lote_id: number; almacen_id: number; codigo_pallet: string; sku_presentacion_id: number;
@@ -209,7 +223,7 @@ export async function palletsDisponibles(supabase: ClienteBase) {
   }>((d, h) => supabase
     .from('v_stock_lote')
     .select('lote_id, almacen_id, codigo_pallet, sku_presentacion_id, fisico_kg, fisico_bultos, disponible_kg, bloqueado_kg, meses_almacenado')
-    .gt('disponible_kg', 0.001)
+    .gt('fisico_kg', 0.001)
     .eq('bloqueado_kg', 0)
     .order('almacen_id').order('codigo_pallet').order('lote_id')
     .range(d, h));

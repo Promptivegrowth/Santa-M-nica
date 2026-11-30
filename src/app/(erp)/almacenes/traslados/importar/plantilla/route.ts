@@ -6,8 +6,9 @@
  *  hoy se puede mover, bodega por bodega, con sus bultos y kilos disponibles,
  *  para copiar el código), «Listas» (bodegas) e «Instrucciones».
  *
- *  Lo bloqueado por Calidad y lo apartado entero para pedidos no aparece en
- *  «Pallets disponibles»: no se puede trasladar.
+ *  Lo bloqueado por Calidad no aparece en «Pallets disponibles»: no se puede
+ *  trasladar. Lo apartado para un pedido sí, con su proforma (Dany 30/11): el
+ *  traslado ya ocurrió y la reserva viaja con el pallet (097).
  *
  *  079 · Es para traslados YA HECHOS: «Fecha de traslado» (obligatoria, de hoy
  *  hacia atrás) y «N.º de guía» antes de «Observaciones».
@@ -18,7 +19,8 @@ import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servi
 import { generarPlantilla } from '@/lib/importacionExcel';
 import { hoyEnLima } from '@/lib/fechas';
 import { rolNoPuede } from '@/lib/mensajesBase';
-import { PUEDEN_SOLICITAR, palletsDisponibles, bultosDisponibles } from '../../registro';
+import { PUEDEN_SOLICITAR, palletsDisponibles } from '../../registro';
+import { traerTodo } from '@/lib/traerTodo';
 import { COLUMNAS_TRASLADO, HOJA_TRASLADOS } from '../columnas';
 
 export const dynamic = 'force-dynamic';
@@ -36,6 +38,21 @@ export async function GET() {
     palletsDisponibles(supabase),
   ]);
   const nombreBodega = new Map((bodegas ?? []).map((b) => [Number(b.id), String(b.nombre)]));
+
+  /* Para qué pedido está apartado cada pallet, en cada bodega. */
+  const reservas = await traerTodo<{ lote_id: number; almacen_id: number; pedido_lineas: { pedidos: { numero_proforma: string | null }[] }[] }>((d, h) =>
+    supabase.from('reservas')
+      .select('lote_id, almacen_id, pedido_lineas(pedidos(numero_proforma))')
+      .in('estado', ['activa', 'en_preparacion'])
+      .order('id').range(d, h));
+  const apartadoPara = new Map<string, Set<string>>();
+  for (const r of reservas) {
+    const pl = Array.isArray(r.pedido_lineas) ? r.pedido_lineas[0] : r.pedido_lineas;
+    const ped = Array.isArray(pl?.pedidos) ? pl?.pedidos[0] : pl?.pedidos;
+    const k = `${r.lote_id}-${r.almacen_id}`;
+    if (!apartadoPara.has(k)) apartadoPara.set(k, new Set());
+    apartadoPara.get(k)!.add(String(ped?.numero_proforma ?? 'pedido'));
+  }
 
   /* La descripción del producto de cada pallet. */
   const ids = [...new Set(stock.map((s) => Number(s.sku_presentacion_id)))];
@@ -59,7 +76,7 @@ export async function GET() {
         sku_presentacion_id: Number(s.sku_presentacion_id), fisico_kg: Number(s.fisico_kg), fisico_bultos: Number(s.fisico_bultos),
         disponible_kg: Number(s.disponible_kg), bloqueado_kg: Number(s.bloqueado_kg), meses: Number(s.meses_almacenado ?? 0),
       };
-      return { st, b: bultosDisponibles(st) };
+      return { st, b: st.fisico_bultos };
     })
     .filter((x) => x.b > 0)
     .sort((a, z) => (nombreBodega.get(a.st.almacen_id) ?? '').localeCompare(nombreBodega.get(z.st.almacen_id) ?? '', 'es') ||
@@ -91,20 +108,22 @@ export async function GET() {
     ],
     referencias: [{
       hoja: 'Pallets disponibles',
-      titulo: `Pallets que hoy se pueden trasladar (${filas.length}). No aparecen los bloqueados por Calidad ni los apartados enteros para pedidos.`,
-      encabezados: ['Código de pallet', 'Producto', 'Bodega', 'Bultos disponibles', 'Kilos disponibles', 'Meses en cámara'],
-      anchos: [18, 50, 26, 12, 13, 10],
+      titulo: `Pallets que hoy están en cada bodega (${filas.length}). No aparecen los bloqueados por Calidad. Si un pallet está apartado para un pedido, la reserva viaja con él.`,
+      encabezados: ['Código de pallet', 'Producto', 'Bodega', 'Bultos', 'Kilos', 'Meses en cámara', 'Apartado para'],
+      anchos: [18, 50, 26, 10, 11, 10, 18],
       filas: filas.map(({ st, b }) => [
         st.codigo_pallet, desc.get(st.sku_presentacion_id) ?? '', nombreBodega.get(st.almacen_id) ?? '',
-        b, Math.round(st.disponible_kg * 10) / 10, Math.round(st.meses * 10) / 10,
+        b, Math.round(st.fisico_kg * 10) / 10, Math.round(st.meses * 10) / 10,
+        [...(apartadoPara.get(`${st.lote_id}-${st.almacen_id}`) ?? [])].join(', '),
       ]),
     }],
     instrucciones: [
       'Esta plantilla es para registrar traslados que YA OCURRIERON (el camión ya salió y llegó). Un traslado que todavía no sale se pide desde Stock › Traslados › Nuevo traslado.',
-      'Una fila por pallet. Copie el código desde la hoja «Pallets disponibles» (donde también ve su bodega y cuánto tiene disponible).',
+      'Una fila por pallet. Copie el código desde la hoja «Pallets disponibles» (donde también ve su bodega, sus bultos y kilos, y si está apartado para un pedido).',
       'Bodega de origen es donde está hoy el pallet; bodega de destino, a dónde va. No pueden ser la misma.',
-      'Si va el pallet entero, deje vacíos Bultos y Kilos: va todo lo disponible. Si va una parte, ponga los bultos (y, si quiere, los kilos exactos).',
-      'No se puede trasladar lo bloqueado por Calidad, lo apartado para un pedido, ni un pallet que ya va en otro traslado que todavía no sale.',
+      'Si va el pallet entero, deje vacíos Bultos y Kilos: va todo el pallet. Si va una parte, ponga los bultos (y, si quiere, los kilos exactos).',
+      'Si el pallet está apartado para un pedido, se traslada igual: la reserva del pedido se muda con el pallet a la bodega de destino.',
+      'No se puede trasladar lo bloqueado por Calidad ni un pallet que ya va en otro traslado que todavía no sale.',
       'Fecha de traslado: el día en que salió el camión, de hoy hacia atrás (no puede ser futura ni anterior a la producción del pallet). N.º de guía: la guía de remisión con que viajó.',
       'Al subir, el sistema revisa cada fila y le dice qué está bien y qué no, y por qué. Las filas con error se corrigen en la misma pantalla.',
       'Las filas con el mismo origen, destino, fecha y guía forman un traslado (un viaje).',
