@@ -255,7 +255,8 @@ export function FilaCobertura({
                 )}
 
                 {opciones.candidatos.length === 0 ? (
-                  <p className="reservar-vacio">
+                  //  Si hay del mismo código en otra presentación, ya lo dice el aviso de arriba.
+                  opciones.aviso?.includes('equivalentes') ? null : <p className="reservar-vacio">
                     No hay lotes de este producto con saldo disponible en ninguna bodega.
                     Esta línea no se puede cubrir hasta que entre producción, se libere una
                     reserva vencida o calidad levante un bloqueo.

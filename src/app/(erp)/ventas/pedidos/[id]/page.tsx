@@ -41,6 +41,8 @@ import { RestriccionPeso } from './RestriccionPeso';
 import { SacosAlternativos } from './SacosAlternativos';
 import { leerSacosAlternativos } from '@/lib/sacosAlternativos';
 import { uno, campo } from '@/lib/relaciones';
+import { traerTodo } from '@/lib/traerTodo';
+import { etiquetaClave } from '@/lib/etiquetas';
 import { lugarDe } from '@/lib/bodegasSalida';
 import { BotonFacturar } from './Facturar';
 import { CicloPedido } from './CicloPedido';
@@ -287,7 +289,7 @@ async function CuerpoPedido({
   ] = await Promise.all([
     supabase
       .from('pedido_lineas')
-      .select('id, cantidad_tm, precio_tm, precio_lista_tm, descuento_pct, costo_estimado_tm, orden, sacos_alternativos_kg, sku_presentaciones(id, sku_id, skus(codigo, corte, especies(nombre), formatos(nombre)), presentaciones(descripcion, peso_bulto_kg, congelamiento))')
+      .select('id, cantidad_tm, precio_tm, precio_lista_tm, descuento_pct, costo_estimado_tm, orden, sacos_alternativos_kg, sku_presentaciones(id, sku_id, skus(codigo, corte, clasificacion_comercial, especies(nombre), formatos(nombre)), presentaciones(descripcion, peso_bulto_kg, congelamiento))')
       .eq('pedido_id', pedidoId).order('orden'),
     supabase
       .from('reservas')
@@ -359,6 +361,51 @@ async function CuerpoPedido({
       .filter((o) => o.kg > 0 && !vistos.has(o.kg) && vistos.add(o.kg))
       .sort((a, b) => a.kg - b.kg);
   };
+  /*
+   * Isaac (30/11) · «No sale la información adecuada para poder comprometer».
+   * La cobertura no decía cuánto hay libre de cada línea: había que abrir el
+   * panel línea por línea, y si la presentación pedida no tenía stock, nada
+   * decía que el mismo código sí estaba en otra presentación (2 X 10 KG).
+   * Ahora cada línea trae lo libre de su presentación y de las otras.
+   */
+  const libreDeLinea = new Map<number, { mismo: number; otras: number; otrasTexto: string }>();
+  if ((pestana === 'disponibilidad' || pestana === 'faltantes') && skuIds.length) {
+    const esNacional = pedido.tipo_despacho === 'mercado_nacional';
+    const { data: hermanas } = await supabase.from('sku_presentaciones')
+      .select('id, sku_id, presentaciones(descripcion, congelamiento)').in('sku_id', skuIds);
+    const spIds = (hermanas ?? []).map((h) => Number(h.id));
+    const stockLibre = spIds.length
+      ? await traerTodo<{ sku_presentacion_id: number; disponible_kg: number }>((d, h) => {
+          let q = supabase.from('v_stock_lote').select('sku_presentacion_id, disponible_kg')
+            .in('sku_presentacion_id', spIds).gt('disponible_kg', 0);
+          if (!esNacional) q = q.eq('solo_nacional_kg', 0);
+          return q.order('lote_id').order('almacen_id').range(d, h);
+        })
+      : [];
+    const librePorSp = new Map<number, number>();
+    for (const s of stockLibre) {
+      librePorSp.set(Number(s.sku_presentacion_id), (librePorSp.get(Number(s.sku_presentacion_id)) ?? 0) + Number(s.disponible_kg));
+    }
+    for (const l of lineas ?? []) {
+      const sp = uno(l.sku_presentaciones);
+      const otras = (hermanas ?? []).filter((h) => Number(h.sku_id) === Number(sp?.sku_id) && Number(h.id) !== Number(sp?.id));
+      const porPres = new Map<string, number>();
+      for (const h of otras) {
+        const kg = librePorSp.get(Number(h.id)) ?? 0;
+        if (kg <= 0) continue;
+        const pr = uno(h.presentaciones);
+        //  Placas y túnel son productos distintos para Almacén: no se suman juntos.
+        const pres = `${pr?.descripcion ?? '—'} ${etiquetaClave(pr?.congelamiento as string | undefined).toLowerCase()}`;
+        porPres.set(pres, (porPres.get(pres) ?? 0) + kg);
+      }
+      libreDeLinea.set(Number(l.id), {
+        mismo: librePorSp.get(Number(sp?.id)) ?? 0,
+        otras: [...porPres.values()].reduce((a, b) => a + b, 0),
+        //  Menos de 100 kg en TM se leería «0.0 TM»: va en kilos.
+        otrasTexto: [...porPres].map(([p, kg]) => `${kg < 100 ? `${num(kg, 0)} kg` : `${tm(kg)} TM`} en ${p}`).join(' · '),
+      });
+    }
+  }
   const { count: contratosGenerados } = pestana === 'general' && puedeCambiarNumero
     ? await supabase.from('contratos').select('id', { count: 'exact', head: true }).eq('pedido_id', pedidoId)
     : { count: 0 };
@@ -814,6 +861,7 @@ async function CuerpoPedido({
                 <tr>
                   <th>SKU</th><th>Producto</th>
                   <th className="num">Pedido</th><th className="num">Reservado</th><th className="num">Falta</th>
+                  <th className="num" title="Stock sin apartar ni bloquear, en todos los almacenes">Libre en stock</th>
                   <th className="num">Cobertura</th>
                   <th></th>
                 </tr>
@@ -822,6 +870,7 @@ async function CuerpoPedido({
                 {(lineas ?? []).map((l) => {
                   const sp = uno(l.sku_presentaciones);
                   const sku = uno(sp?.skus);
+                  const libre = libreDeLinea.get(Number(l.id));
                   /*
                    * Solo las reservas DE ESTA LÍNEA. Antes se sumaban todas las
                    * del pedido en cada fila, así que un pedido de tres líneas
@@ -844,11 +893,32 @@ async function CuerpoPedido({
                   const celdas = (
                     <>
                       <td className="mono">{campo(sku, 'codigo')}</td>
-                      <td>{campo(sku?.especies, 'nombre')} · {campo(sku, 'corte')}</td>
+                      {/* Isaac y Cathy (30/11): el producto completo, para saber qué separar y que Almacén atienda. */}
+                      <td data-celda="producto" style={{ minWidth: '17rem' }}>
+                        <strong>{campo(sku?.especies, 'nombre')} · {campo(sku?.formatos, 'nombre')} · {campo(sku, 'corte')}</strong>
+                        <small style={{ display: 'block', fontSize: '.74rem' }}>
+                          {campo(sp?.presentaciones, 'descripcion')} · {etiquetaClave(campo(sp?.presentaciones, 'congelamiento'))}
+                          {' · '}saco de {num(Number(uno(sp?.presentaciones)?.peso_bulto_kg ?? 0), Number(uno(sp?.presentaciones)?.peso_bulto_kg ?? 0) % 1 ? 1 : 0)} kg
+                        </small>
+                        {campo(sku, 'clasificacion_comercial') !== '—' && (
+                          <small style={{ display: 'block', fontSize: '.7rem', color: 'var(--tinta-3)' }}>
+                            Familia {campo(sku, 'clasificacion_comercial')}
+                          </small>
+                        )}
+                      </td>
                       <td className="num">{num(l.cantidad_tm, 1)} TM</td>
                       <td className="num">{tm(reservadoKg)} TM</td>
                       <td className="num">
                         {falta > 0 ? <strong style={{ color: 'var(--atencion)' }}>{num(falta, 1)} TM</strong> : '—'}
+                      </td>
+                      <td className="num" data-celda="libre">
+                        {tm(libre?.mismo ?? 0)} TM
+                        {libre && libre.otras > 0 && (
+                          <small style={{ display: 'block', fontSize: '.68rem', color: 'var(--tinta-3)' }}
+                                 title="Mismo código en otra presentación: se apartan con «Incluir SKU equivalentes»">
+                            + {libre.otrasTexto}
+                          </small>
+                        )}
                       </td>
                       <td className="num" style={{ minWidth: '5rem' }}>
                         <Barra porcentaje={cubierto} tono={cubierto >= 100 ? 'ok' : 'atencion'} />
@@ -860,9 +930,9 @@ async function CuerpoPedido({
                     <FilaCobertura
                       key={l.id as number}
                       pedidoLineaId={l.id as number}
-                      producto={`${campo(sku, 'codigo')} · ${campo(sku, 'corte')}`}
+                      producto={`${campo(sku, 'codigo')} · ${campo(sku?.especies, 'nombre')} · ${campo(sku?.formatos, 'nombre')} · ${campo(sku, 'corte')} · ${campo(sp?.presentaciones, 'descripcion')} ${etiquetaClave(campo(sp?.presentaciones, 'congelamiento'))}`}
                       puede={puedeReservar && falta > 0}
-                      columnas={7}
+                      columnas={8}
                       celdas={celdas}
                     />
                   );

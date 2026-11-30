@@ -21,6 +21,7 @@
  */
 import { revalidatePath } from 'next/cache';
 import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servidor';
+import { traerTodo } from '@/lib/traerTodo';
 import {
   ROLES_APARTAN_STOCK, ROLES_LIBERAN_CUALQUIER_RESERVA, puedeApartarStock, motivoNoLiberar,
   nombreRol, listaDeRoles,
@@ -451,7 +452,7 @@ export async function lotesParaLinea(
 
   const { data: linea } = await supabase
     .from('pedido_lineas')
-    .select('cantidad_tm, sku_presentacion_id, pedidos(tipo_despacho), sku_presentaciones(presentaciones(peso_bulto_kg, descripcion), skus(codigo, corte, especie_id, especies(nombre)))')
+    .select('cantidad_tm, sku_presentacion_id, pedidos(tipo_despacho), sku_presentaciones(sku_id, presentaciones(peso_bulto_kg, descripcion), skus(codigo, corte, especie_id, especies(nombre)))')
     .eq('id', pedidoLineaId)
     .maybeSingle();
 
@@ -506,15 +507,20 @@ export async function lotesParaLinea(
   }));
   const idsSku = [...new Set([Number(linea.sku_presentacion_id), ...infoSku.keys()])];
 
-  let consultaLotes = supabase
-    .from('v_stock_lote')
-    .select('lote_id, almacen_id, codigo_pallet, fecha_produccion, disponible_kg, fisico_bultos, meses_almacenado, sku_presentacion_id')
-    .in('sku_presentacion_id', idsSku)
-    .gt('disponible_kg', 0);
-  if (!esNacional) consultaLotes = consultaLotes.eq('solo_nacional_kg', 0);
-  const { data: lotes } = await consultaLotes
-    .order('fecha_produccion', { ascending: true })
-    .limit(60);
+  /* Isaac (30/11): antes solo llegaban los 60 más antiguos —de la 169 había
+     82 pallets libres— y el aviso de «faltan / hay» se sacaba de esos 60. */
+  const lotes = await traerTodo<{
+    lote_id: number; almacen_id: number; codigo_pallet: string; fecha_produccion: string;
+    disponible_kg: number; fisico_bultos: number; meses_almacenado: number; sku_presentacion_id: number;
+  }>((d, h) => {
+    let q = supabase
+      .from('v_stock_lote')
+      .select('lote_id, almacen_id, codigo_pallet, fecha_produccion, disponible_kg, fisico_bultos, meses_almacenado, sku_presentacion_id')
+      .in('sku_presentacion_id', idsSku)
+      .gt('disponible_kg', 0);
+    if (!esNacional) q = q.eq('solo_nacional_kg', 0);
+    return q.order('fecha_produccion', { ascending: true }).order('lote_id').order('almacen_id').range(d, h);
+  });
 
   const ids = [...new Set((lotes ?? []).map((l) => l.almacen_id as number))];
   const { data: almacenes } = ids.length
@@ -551,16 +557,46 @@ export async function lotesParaLinea(
    * disponible, que la pantalla no tiene. Y se dice el número: «no hay stock»
    * no ayuda; «faltan 4 200 kg y solo hay 1 800» dice qué hacer.
    */
+  /*
+   * Isaac (30/11): «no hay ni un kilo» salía aunque el mismo código estuviera
+   * libre en otra presentación (162 en 2 X 10 KG, cuando se pidió 3 X 7.5 KG).
+   * Ahora se dice cuánto hay en las otras presentaciones y cómo apartarlo.
+   */
+  let enOtras = '';
+  if (!conEquivalentes && faltaKg > totalDisponible) {
+    const { data: hermanas } = await supabase.from('sku_presentaciones')
+      .select('id, presentaciones(descripcion, congelamiento)').eq('sku_id', Number(sp?.sku_id)).neq('id', Number(linea.sku_presentacion_id));
+    const ids = (hermanas ?? []).map((x) => Number(x.id));
+    if (ids.length) {
+      let q = supabase.from('v_stock_lote').select('sku_presentacion_id, disponible_kg').in('sku_presentacion_id', ids).gt('disponible_kg', 0);
+      if (!esNacional) q = q.eq('solo_nacional_kg', 0);
+      const { data: otras } = await q;
+      const porPres = new Map<string, number>();
+      for (const o of otras ?? []) {
+        const h = (hermanas ?? []).find((x) => Number(x.id) === Number(o.sku_presentacion_id));
+        const pr = Array.isArray(h?.presentaciones) ? h?.presentaciones[0] : h?.presentaciones;
+        const nombre = `${pr?.descripcion ?? '—'} ${String(pr?.congelamiento ?? '').replace('tunel', 'túnel')}`.trim();
+        porPres.set(nombre, (porPres.get(nombre) ?? 0) + Number(o.disponible_kg));
+      }
+      if (porPres.size) {
+        enOtras = ' Del mismo código hay ' +
+          [...porPres].map(([p, kg]) => `${kg.toLocaleString('es-PE', { maximumFractionDigits: 0 })} kg en ${p}`).join(' y ') +
+          ': para verlos, marque «Incluir SKU equivalentes».';
+      }
+    }
+  }
+
   let aviso: string | null = null;
   if (faltaKg > 0 && totalDisponible === 0) {
-    aviso =
-      'No hay ni un kilo disponible de este producto. Revise si hay reservas vencidas que se ' +
-      'puedan liberar, o si está bloqueado por calidad.';
+    aviso = enOtras
+      ? `No hay stock libre en ${presentacion?.descripcion ?? 'esta presentación'}.${enOtras}`
+      : 'No hay ni un kilo disponible de este producto. Revise si hay reservas vencidas que se ' +
+        'puedan liberar, o si está bloqueado por calidad.';
   } else if (faltaKg > totalDisponible) {
     aviso =
       `Faltan ${faltaKg.toLocaleString('es-PE', { maximumFractionDigits: 0 })} kg por cubrir y solo hay ` +
       `${totalDisponible.toLocaleString('es-PE', { maximumFractionDigits: 0 })} kg disponibles. ` +
-      'Se puede apartar lo que hay y completar cuando entre producción.';
+      (enOtras ? enOtras.trim() : 'Se puede apartar lo que hay y completar cuando entre producción.');
   }
 
   return { candidatos, faltaKg, pedidoKg, producto, aviso };
