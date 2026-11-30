@@ -185,9 +185,10 @@ const nuevaClave = () => Math.random().toString(36).slice(2, 9);
 /**
  * SACOS ALTERNATIVOS DE UNA LÍNEA (Isaac, 30/11)
  * Las mismas opciones que en el pedido (093): las otras presentaciones activas
- * del mismo producto y el mismo congelamiento, por su peso de saco. La
- * proforma y la cotización imprimen «*BAGS OF 16 KG/20 KG», y Almacén puede
- * despachar con cualquiera de ellas.
+ * del mismo producto, por su peso de saco, sean placas o túnel (si no es el
+ * congelamiento de la línea, la opción lo dice). La proforma y la cotización
+ * imprimen «*BAGS OF 16 KG/20 KG», y Almacén puede despachar con cualquiera.
+ * Si el producto no tiene otra presentación, se dice: no desaparece sin más.
  */
 function SacosDeLinea({ unidad, unidades, marcados, onCambio }: {
   unidad: Unidad;
@@ -195,15 +196,26 @@ function SacosDeLinea({ unidad, unidades, marcados, onCambio }: {
   marcados: number[];
   onCambio: (kg: number[]) => void;
 }) {
-  const opciones = new Map<number, string>();
+  const opciones = new Map<number, string[]>();
   for (const x of unidades) {
-    if (x.sku_id !== unidad.sku_id || x.congelamiento !== unidad.congelamiento) continue;
-    if (!(x.peso_bulto_kg > 0) || x.peso_bulto_kg === unidad.peso_bulto_kg || opciones.has(x.peso_bulto_kg)) continue;
-    opciones.set(x.peso_bulto_kg, x.presentacion.split(' · ')[0]);
+    if (x.sku_id !== unidad.sku_id || x.id === unidad.id) continue;
+    if (!(x.peso_bulto_kg > 0) || x.peso_bulto_kg === unidad.peso_bulto_kg) continue;
+    const texto = x.congelamiento && x.congelamiento !== unidad.congelamiento
+      ? `${x.presentacion.split(' · ')[0]} · ${x.congelamiento === 'tunel' ? 'túnel' : x.congelamiento}`
+      : x.presentacion.split(' · ')[0];
+    const lista = opciones.get(x.peso_bulto_kg) ?? [];
+    if (!lista.includes(texto)) opciones.set(x.peso_bulto_kg, [...lista, texto]);
   }
   //  Lo ya guardado se ve aunque esa presentación se haya desactivado después.
-  for (const k of marcados) if (!opciones.has(k)) opciones.set(k, '');
-  if (opciones.size === 0) return null;
+  for (const k of marcados) if (!opciones.has(k)) opciones.set(k, []);
+  if (opciones.size === 0) {
+    return (
+      <span className="form-sacos" data-bloque="sacos-alternativos" data-sin-opciones="si"
+            style={{ display: 'block', marginTop: '.3rem', fontSize: '.72rem', color: 'var(--tinta-3)' }}>
+        Sacos alternativos: este producto no tiene otra presentación activa.
+      </span>
+    );
+  }
   const lista = [...opciones].sort(([a], [b]) => a - b);
   return (
     <span className="form-sacos" data-bloque="sacos-alternativos"
@@ -211,13 +223,13 @@ function SacosDeLinea({ unidad, unidades, marcados, onCambio }: {
       <span style={{ color: 'var(--tinta-3)' }}>
         Saco de {num(unidad.peso_bulto_kg, unidad.peso_bulto_kg % 1 ? 1 : 0)} kg · también acepta:
       </span>
-      {lista.map(([kg, desc]) => (
+      {lista.map(([kg, descs]) => (
         <label key={kg} style={{ display: 'inline-flex', alignItems: 'center', gap: '.2rem', whiteSpace: 'nowrap' }}
                title="Otra presentación del mismo producto con la que se puede despachar">
           <input type="checkbox" checked={marcados.includes(kg)}
                  onChange={(e) => onCambio(e.target.checked ? [...marcados, kg].sort((a, b) => b - a) : marcados.filter((k) => k !== kg))} />
           <span className="mono">{num(kg, kg % 1 ? 1 : 0)} KG</span>
-          {desc && <span style={{ color: 'var(--tinta-3)' }}>({desc})</span>}
+          {descs.length > 0 && <span style={{ color: 'var(--tinta-3)' }}>({descs.join(' / ')})</span>}
         </label>
       ))}
     </span>
@@ -1513,7 +1525,7 @@ export function FormularioVenta({
                   /* Isaac (30/11): con sacos alternativos, el stock de esas presentaciones
                      (mismo producto y congelamiento) también sirve para esta línea. */
                   const kgAlternativos = sacosAlternativos && u
-                    ? unidades.filter((x) => x.sku_id === u.sku_id && x.congelamiento === u.congelamiento && x.id !== u.id
+                    ? unidades.filter((x) => x.sku_id === u.sku_id && x.id !== u.id
                         && (l.sacos_alternativos_kg ?? []).includes(x.peso_bulto_kg))
                         .reduce((t, x) => t + x.disponible_kg, 0)
                     : 0;

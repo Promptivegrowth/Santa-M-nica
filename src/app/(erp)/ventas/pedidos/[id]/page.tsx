@@ -342,8 +342,9 @@ async function CuerpoPedido({
   const comprobanteVigente = [...vigentes]
     .sort((a, b) => String(a.fecha_emision ?? '').localeCompare(String(b.fecha_emision ?? '')))[0]?.numero as string | undefined;
   /* 093 · Isaac (25/11): los sacos alternativos se ELIGEN entre las otras
-     presentaciones activas del mismo producto y el mismo congelamiento
-     («este, o este, o este»), no se escriben a mano. */
+     presentaciones activas del mismo producto («este, o este, o este»), no se
+     escriben a mano. Placas o túnel (Isaac 30/11): si no es el congelamiento
+     de la línea, la opción lo dice. */
   const skuIds = [...new Set((lineas ?? []).map((l) => Number(uno(l.sku_presentaciones)?.sku_id)).filter((x) => x > 0))];
   const { data: presDelSku } = pestana === 'productos' && skuIds.length
     ? await supabase.from('sku_presentaciones')
@@ -352,14 +353,18 @@ async function CuerpoPedido({
   const opcionesSaco = (spLinea: unknown) => {
     const sp = uno(spLinea as never) as Record<string, unknown> | undefined;
     const propia = uno(sp?.presentaciones as never) as Record<string, unknown> | undefined;
-    const vistos = new Set<number>([Number(propia?.peso_bulto_kg ?? 0)]);
-    return (presDelSku ?? [])
-      .filter((x) => Number(x.sku_id) === Number(sp?.sku_id))
-      .map((x) => uno(x.presentaciones as never) as Record<string, unknown> | undefined)
-      .filter((p) => p && p.congelamiento === propia?.congelamiento)
-      .map((p) => ({ kg: Number(p!.peso_bulto_kg), descripcion: String(p!.descripcion) }))
-      .filter((o) => o.kg > 0 && !vistos.has(o.kg) && vistos.add(o.kg))
-      .sort((a, b) => a.kg - b.kg);
+    const porKg = new Map<number, string[]>();
+    for (const x of presDelSku ?? []) {
+      if (Number(x.sku_id) !== Number(sp?.sku_id)) continue;
+      const p = uno(x.presentaciones as never) as Record<string, unknown> | undefined;
+      const kg = Number(p?.peso_bulto_kg ?? 0);
+      if (!(kg > 0) || kg === Number(propia?.peso_bulto_kg ?? 0)) continue;
+      const texto = p?.congelamiento && p.congelamiento !== propia?.congelamiento
+        ? `${p.descripcion} · ${etiquetaClave(String(p.congelamiento)).toLowerCase()}`
+        : String(p?.descripcion ?? '');
+      porKg.set(kg, [...(porKg.get(kg) ?? []), texto]);
+    }
+    return [...porKg].map(([kg, textos]) => ({ kg, descripcion: [...new Set(textos)].join(' / ') })).sort((a, b) => a.kg - b.kg);
   };
   /*
    * Isaac (30/11) · «No sale la información adecuada para poder comprometer».

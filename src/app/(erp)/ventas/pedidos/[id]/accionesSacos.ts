@@ -8,7 +8,9 @@
  *  para que cámara PT despache con una u otra presentación, o mezclando
  *  (20 % de una y 80 % de otra). La línea sigue vendiéndose en kilos: esto
  *  solo declara qué otros sacos acepta el cliente, y se eligen entre las
- *  presentaciones que existen del producto con el mismo congelamiento.
+ *  presentaciones activas que existen del producto, sea placas o túnel
+ *  (Isaac 30/11: la 51 en túnel solo tiene 16 kg, y sus 14 y 20 kg son de
+ *  placas; al cliente le importa el peso del saco).
  *
  *  Se escribe por función (fijar_sacos_alternativos), como la restricción de
  *  peso: Comercial no tiene el UPDATE de pedido_lineas, y no debe tenerlo
@@ -32,21 +34,20 @@ export async function guardarSacosAlternativos(pedidoId: number, lineaId: number
 
   const supabase = await crearClienteServidor();
 
-  /* Solo presentaciones que existen del mismo producto y congelamiento. */
+  /* Solo pesos de presentaciones activas que existen del mismo producto. */
   const { data: linea } = await supabase.from('pedido_lineas')
-    .select('sku_presentaciones(sku_id, presentaciones(congelamiento))').eq('id', lineaId).maybeSingle();
+    .select('sku_presentaciones(sku_id)').eq('id', lineaId).maybeSingle();
   const sp = uno(linea?.sku_presentaciones as never) as Record<string, unknown> | undefined;
   if (!sp) return { ok: false, mensaje: 'Esa línea de pedido ya no existe.' };
-  const cong = (uno(sp.presentaciones as never) as Record<string, unknown> | undefined)?.congelamiento;
   const { data: pres } = await supabase.from('sku_presentaciones')
-    .select('presentaciones(peso_bulto_kg, congelamiento)').eq('sku_id', Number(sp.sku_id)).eq('activo', true);
+    .select('presentaciones(peso_bulto_kg)').eq('sku_id', Number(sp.sku_id)).eq('activo', true);
   const existen = new Set((pres ?? [])
     .map((x) => uno(x.presentaciones as never) as Record<string, unknown> | undefined)
-    .filter((p) => p?.congelamiento === cong).map((p) => Number(p!.peso_bulto_kg)));
+    .map((p) => Number(p?.peso_bulto_kg ?? 0)));
   const pedidos = [...new Set(kgs.map(Number))];
   const raro = pedidos.find((k) => !existen.has(k));
   if (raro !== undefined) {
-    return { ok: false, mensaje: `Este producto no tiene presentación de ${raro} kg en ese congelamiento: elija una de la lista.` };
+    return { ok: false, mensaje: `Este producto no tiene presentación de ${raro} kg: elija una de la lista.` };
   }
 
   const { error } = await supabase.rpc('fijar_sacos_alternativos', { p_linea_id: lineaId, p_kg: pedidos });
