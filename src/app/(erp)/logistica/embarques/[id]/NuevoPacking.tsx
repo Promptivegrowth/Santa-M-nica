@@ -18,13 +18,17 @@ import { Icono } from '@/components/estructura/Icono';
 import { accionSegura } from '@/lib/accionSegura';
 import { crearPacking } from '../acciones';
 import { avisoSaltoPacking, normalizarNumeroPacking, problemaNumeroPacking } from '@/lib/numeroPacking';
+import type { PlantillaContenedor } from '@/lib/planoEstiba';
 
 export function NuevoPacking({
   embarqueId,
   supervisores,
   puede,
   codigoPropuesto = null,
+  plantillas = [],
 }: {
+  /** 40' y 20' de Configuración (103). La primera es la de siempre: 22 × 61, 27 TM. */
+  plantillas?: PlantillaContenedor[];
   embarqueId: number;
   supervisores: { id: string; nombre: string }[];
   puede: boolean;
@@ -41,8 +45,10 @@ export function NuevoPacking({
   const [codigo, setCodigo] = useState(codigoPropuesto ?? '');
   const [contenedor, setContenedor] = useState('');
   const [precinto, setPrecinto] = useState('');
-  const [filas, setFilas] = useState(22);
-  const [sacos, setSacos] = useState(61);
+  const [filas, setFilas] = useState(plantillas[0]?.filas ?? 22);
+  const [sacos, setSacos] = useState(plantillas[0]?.sacos_por_fila ?? 61);
+  const [tope, setTope] = useState(plantillas[0]?.tope_kg ?? 27000);
+  const plantilla = plantillas.find((p) => p.filas === filas && p.sacos_por_fila === sacos && p.tope_kg === tope)?.clave ?? '';
   const [supervisor, setSupervisor] = useState('');
   const [turno, setTurno] = useState<'dia' | 'noche'>('dia');
   const [aviso, setAviso] = useState<{ tipo: 'ok' | 'mal'; texto: string } | null>(null);
@@ -60,6 +66,7 @@ export function NuevoPacking({
         precinto: precinto || null,
         filas_contenedor: filas,
         sacos_por_fila: sacos,
+        tope_kg: tope,
         supervisor_id: supervisor || null,
         turno,
         fecha_carga: null,
@@ -122,6 +129,21 @@ export function NuevoPacking({
                      onChange={(e) => setPrecinto(e.target.value.toUpperCase())}
                      placeholder="PRE000000" />
             </label>
+            {plantillas.length > 0 && (
+              <label className="form-campo">
+                <span>Tipo de contenedor</span>
+                <select className="campo" name="plantilla" value={plantilla}
+                        onChange={(e) => {
+                          const p = plantillas.find((x) => x.clave === e.target.value);
+                          if (p) { setFilas(p.filas); setSacos(p.sacos_por_fila); setTope(p.tope_kg); }
+                        }}>
+                  <option value="">A medida</option>
+                  {plantillas.map((p) => (
+                    <option key={p.clave} value={p.clave}>{p.nombre} · {p.filas} × {p.sacos_por_fila} · {(p.tope_kg / 1000).toLocaleString('es-PE')} TM</option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="form-campo">
               <span>Filas del contenedor</span>
               <input className="campo mono" type="number" min={1} max={60} value={filas}
@@ -133,6 +155,12 @@ export function NuevoPacking({
               <input className="campo mono" type="number" min={1} max={200} value={sacos}
                      onChange={(e) => setSacos(Number(e.target.value))} />
               <small>El estándar son 61. Caben {(filas * sacos).toLocaleString('es-PE')} sacos.</small>
+            </label>
+            <label className="form-campo">
+              <span>Tope de peso (kg)</span>
+              <input className="campo mono" type="number" min={1} step={100} name="tope_kg" value={tope}
+                     onChange={(e) => setTope(Number(e.target.value))} />
+              <small>Lo que manda es el peso: con sacos chicos entran más por fila.</small>
             </label>
             <label className="form-campo">
               <span>Supervisor de carga</span>

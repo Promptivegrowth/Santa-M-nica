@@ -27,6 +27,7 @@ import { veCostos, rolPuedeVerRuta, type Rol } from '@/lib/navegacion';
 import { uno, campo } from '@/lib/relaciones';
 import { PUEDEN_CONSOLIDAR, mensajeNoPuede, rolPuede } from '@/lib/permisosLogistica';
 import { NuevoPacking } from './NuevoPacking';
+import { plantillasDeParametros, CLAVES_PLANTILLAS } from '@/lib/planoEstiba';
 import { ObservacionesEmbarque } from './ObservacionesEmbarque';
 import { CicloEmbarque } from './CicloEmbarque';
 import { EditarEmbarque } from './EditarEmbarque';
@@ -88,7 +89,7 @@ export default async function FichaEmbarque(props: PageProps<'/logistica/embarqu
   const embId = Number(id);
 
   const supabase = await crearClienteServidor();
-  const [{ data: e }, usuarioCab, { data: supervisores }, { data: packingsCab }, { count: pedidosCab }, { data: codigoPropuesto }] = await Promise.all([
+  const [{ data: e }, usuarioCab, { data: supervisores }, { data: packingsCab }, { count: pedidosCab }, { data: codigoPropuesto }, { data: parametrosCont }] = await Promise.all([
     supabase
       .from('embarques')
       .select('*, almacenes(id, nombre, operador), destinos(puerto, pais), transportistas(razon_social), vehiculos(placa), conductores(nombre)')
@@ -100,6 +101,8 @@ export default async function FichaEmbarque(props: PageProps<'/logistica/embarqu
     supabase.from('embarque_pedidos').select('pedido_id', { count: 'exact', head: true }).eq('embarque_id', embId),
     //  El N.º de packing que se propone al crear un contenedor (084).
     supabase.rpc('proponer_codigo_packing', { p_embarque_id: embId }),
+    //  Plantillas de contenedor (103): el packing nuevo nace con la de 40' de Configuración.
+    supabase.from('parametros').select('clave, valor').in('clave', CLAVES_PLANTILLAS),
   ]);
 
   if (!e) notFound();
@@ -152,6 +155,7 @@ export default async function FichaEmbarque(props: PageProps<'/logistica/embarqu
           }))}
           puede={puedeArmar}
           codigoPropuesto={(codigoPropuesto as string | null) ?? null}
+          plantillas={plantillasDeParametros(new Map((parametrosCont ?? []).map((p) => [String(p.clave), String(p.valor)])))}
         />
       </CabeceraPagina>
 

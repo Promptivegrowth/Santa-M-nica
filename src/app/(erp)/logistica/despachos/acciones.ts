@@ -46,6 +46,7 @@ import { PUEDEN_DESPACHAR, PUEDEN_ELIMINAR_DESPACHO, mensajeNoPuede } from '@/li
 import { lugarDe } from '@/lib/bodegasSalida';
 import { planearReubicacion, aplicarReubicacion } from '@/lib/reubicacionDespacho';
 import { packingVariosAlmacenes } from '../packing/acciones';
+import { problemasDelPlano } from '@/lib/planoEstiba';
 
 export type Resultado =
   | { ok: true; id: number; numero: string; mensaje: string }
@@ -130,7 +131,7 @@ export async function revisarDespacho(packingListId: number): Promise<Revision |
 
   const { data: pk } = await supabase
     .from('packing_lists')
-    .select('id, codigo, contenedor, precinto, guia_remision, dam, estado, fecha_carga, embarques(numero, estado, fecha_programada, almacenes(nombre, operador), destinos(puerto, pais))')
+    .select('id, codigo, contenedor, precinto, guia_remision, dam, estado, fecha_carga, filas_contenedor, sacos_por_fila, embarques(numero, estado, fecha_programada, almacenes(nombre, operador), destinos(puerto, pais))')
     .eq('id', packingListId)
     .maybeSingle();
 
@@ -140,12 +141,13 @@ export async function revisarDespacho(packingListId: number): Promise<Revision |
   const alm = uno<Record<string, unknown>>(emb?.almacenes);
   const dst = uno<Record<string, unknown>>(emb?.destinos);
 
-  const [{ data: lineas }, { count: celdasPlano }] = await Promise.all([
+  const [{ data: lineas }, { count: celdasPlano }, { data: celdas }] = await Promise.all([
     supabase.from('packing_lineas')
       .select('lote_id, bultos, peso_neto_kg, lotes(codigo_pallet, sku_presentaciones(skus(codigo, corte, especies(nombre)), presentaciones(descripcion)))')
       .eq('packing_list_id', packingListId)
       .order('id'),
     supabase.from('plano_estiba').select('id', { count: 'exact', head: true }).eq('packing_list_id', packingListId),
+    supabase.from('plano_estiba').select('lote_id, fila, sacos').eq('packing_list_id', packingListId),
   ]);
 
   const impedimentos: string[] = [];
@@ -159,6 +161,29 @@ export async function revisarDespacho(packingListId: number): Promise<Revision |
       'No tiene plano de estiba. Sin él no se sabe qué lote quedó en cada fila del contenedor, ' +
       'que es justo lo que hace falta si en destino aparece un problema.'
     );
+  } else {
+    /*
+     * Dany (01/12): el plano tiene que cuadrar con lo cargado —cada pallet con
+     * todos sus sacos colocados y ninguna fila pasada de cupo—. Antes bastaba
+     * con que tuviera una casilla, y salía un plano viejo o incompleto.
+     */
+    const porLote = new Map<number, { lote_id: number; bultos: number; pallet: string }>();
+    for (const l of lineas ?? []) {
+      const lote = uno<Record<string, unknown>>(l.lotes);
+      const x = porLote.get(Number(l.lote_id)) ?? { lote_id: Number(l.lote_id), bultos: 0, pallet: String(lote?.codigo_pallet ?? l.lote_id) };
+      x.bultos += Number(l.bultos ?? 0);
+      porLote.set(x.lote_id, x);
+    }
+    const malPlano = problemasDelPlano(
+      (celdas ?? []).map((c) => ({ lote_id: Number(c.lote_id), fila: Number(c.fila), sacos: Number(c.sacos) })),
+      [...porLote.values()], Number(pk.filas_contenedor ?? 22), Number(pk.sacos_por_fila ?? 61),
+    );
+    if (malPlano.length) {
+      impedimentos.push(
+        `El plano de estiba no cuadra con lo cargado: ${malPlano.slice(0, 3).join(' ')}${malPlano.length > 3 ? ` (y ${malPlano.length - 3} más)` : ''} ` +
+        'Corríjalo en el packing (o pulse «Rehacer con FIFO») antes de despachar.'
+      );
+    }
   }
 
   /*

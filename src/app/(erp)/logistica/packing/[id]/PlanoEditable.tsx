@@ -31,16 +31,21 @@ import { useState, useMemo, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Icono } from '@/components/estructura/Icono';
 import { accionSegura } from '@/lib/accionSegura';
-import { guardarPlano, regenerarPlano, type CeldaPlano } from '../acciones';
+import { guardarPlano, regenerarPlano, cambiarCupoPorFila, type CeldaPlano } from '../acciones';
 
 export type LoteDelPlano = {
   lote_id: number;
   codigo_pallet: string;
   producto: string;
   bultos: number;
+  /** Kilos de cada saco de este pallet (cubicaje, Dany 01/12). */
+  kg_saco: number;
 };
 
 const cifra = (n: number) => n.toLocaleString('es-PE');
+const toneladas = (kg: number) => (kg / 1000).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** Hasta un 2 % sobre el tope entra en la tolerancia del contrato (ver documentos.ts). */
+const TOLERANCIA_TOPE = 1.02;
 
 export function PlanoEditable({
   packingId,
@@ -48,6 +53,7 @@ export function PlanoEditable({
   celdasIniciales,
   filas,
   cupoFila,
+  topeKg,
   puedeEditar,
 }: {
   packingId: number;
@@ -55,11 +61,14 @@ export function PlanoEditable({
   celdasIniciales: CeldaPlano[];
   filas: number;
   cupoFila: number;
+  /** Peso neto máximo del contenedor (103). */
+  topeKg: number;
   puedeEditar: boolean;
 }) {
   const router = useRouter();
   const [guardando, iniciarGuardado] = useTransition();
   const [rehaciendo, iniciarRehacer] = useTransition();
+  const [cambiandoCupo, iniciarCupo] = useTransition();
 
   /*
    * El plano vive en un mapa «lote:fila → sacos». Una matriz completa sería
@@ -95,18 +104,41 @@ export function PlanoEditable({
   const totales = useMemo(() => {
     const porLote = new Map<number, number>();
     const porFila = new Map<number, number>();
+    const kgFila = new Map<number, number>();
+    const kgSaco = new Map(lotes.map((l) => [l.lote_id, l.kg_saco]));
     let total = 0;
 
     for (const [clave, sacos] of celdas) {
       const [l, f] = clave.split(':').map(Number);
       porLote.set(l, (porLote.get(l) ?? 0) + sacos);
       porFila.set(f, (porFila.get(f) ?? 0) + sacos);
+      kgFila.set(f, (kgFila.get(f) ?? 0) + sacos * (kgSaco.get(l) ?? 0));
       total += sacos;
     }
-    return { porLote, porFila, total };
-  }, [celdas]);
+    return { porLote, porFila, kgFila, total };
+  }, [celdas, lotes]);
 
   const bultosTotales = lotes.reduce((s, l) => s + l.bultos, 0);
+
+  /*
+   * CUBICAJE (Dany, 01/12). El límite real del contenedor es el peso, no los
+   * sacos: con sacos de 20 kg entran más de 61 por fila. Si lo cargado no
+   * cabe en filas × cupo pero el peso sí entra, se propone el cupo justo.
+   */
+  const kgTotales = lotes.reduce((s, l) => s + l.bultos * l.kg_saco, 0);
+  //  Solo mientras se arma: un contenedor ya despachado es historia (y los viejos no tenían tope).
+  const pasaTope = puedeEditar && kgTotales > topeKg * TOLERANCIA_TOPE;
+  const noCaben = puedeEditar && bultosTotales > filas * cupoFila;
+  const cupoSugerido = noCaben ? Math.ceil(bultosTotales / filas) : 0;
+
+  function usarCupo(n: number) {
+    setAviso(null);
+    iniciarCupo(async () => {
+      const r = await accionSegura(() => cambiarCupoPorFila(packingId, n));
+      setAviso({ tipo: r.ok ? 'ok' : 'mal', texto: r.mensaje });
+      if (r.ok) router.refresh();
+    });
+  }
 
   /* ---- Qué está mal, ahora mismo ---- */
   const problemas = useMemo(() => {
@@ -206,6 +238,8 @@ export function PlanoEditable({
   }
 
   function rehacer() {
+    //  Rehacer borra lo acomodado a mano: se pregunta antes (Dany, 01/12).
+    if (celdas.size > 0 && !window.confirm('Rehacer el plano con FIFO borra el orden que tiene ahora (también lo movido a mano). ¿Seguir?')) return;
     setAviso(null);
     iniciarRehacer(async () => {
       const r = await accionSegura(() => regenerarPlano(packingId));
@@ -237,6 +271,10 @@ export function PlanoEditable({
             <b>{filasUsadas}</b> de {filas} filas usadas
           </span>
           <span>Cupo por fila: <b>{cupoFila}</b></span>
+          <span data-cubicaje={pasaTope ? 'pasa' : 'ok'}>
+            Peso: <b>{toneladas(kgTotales)} TM</b> de {toneladas(topeKg)} TM
+            {pasaTope && <b className="plano-dif"> · pasa el tope</b>}
+          </span>
         </div>
 
         {puedeEditar && (
@@ -254,6 +292,33 @@ export function PlanoEditable({
           </div>
         )}
       </div>
+
+      {/* ---------------- Cubicaje ---------------- */}
+      {(noCaben || pasaTope) && (
+        <div className="plano-problemas" data-aviso="cubicaje">
+          <strong><Icono nombre="alerta" tamano={15} /> Cubicaje</strong>
+          <ul>
+            {pasaTope && (
+              <li>
+                Lo cargado pesa {toneladas(kgTotales)} TM y el tope de este contenedor es {toneladas(topeKg)} TM
+                (con 2 % de tolerancia, {toneladas(topeKg * TOLERANCIA_TOPE)} TM): sobran {toneladas(kgTotales - topeKg)} TM.
+              </li>
+            )}
+            {noCaben && (
+              <li>
+                {cifra(bultosTotales)} sacos no caben en {filas} filas de {cupoFila} ({cifra(filas * cupoFila)}).{' '}
+                {!pasaTope ? <>El peso sí entra: con <b>{cupoSugerido} sacos por fila</b> caben todos.</> : null}
+                {!pasaTope && puedeEditar && (
+                  <> <button type="button" className="btn btn-secundario btn-chico" disabled={cambiandoCupo}
+                             data-accion="usar-cupo" onClick={() => usarCupo(cupoSugerido)}>
+                    {cambiandoCupo ? 'Cambiando…' : `Usar ${cupoSugerido} sacos por fila`}
+                  </button></>
+                )}
+              </li>
+            )}
+          </ul>
+        </div>
+      )}
 
       {/* ---------------- Qué falta para que cierre ---------------- */}
       {puedeEditar && !problemas.cierra && (
@@ -393,6 +458,17 @@ export function PlanoEditable({
                     {libre === cupoFila ? '' : libre}
                   </td>
                 );
+              })}
+              <td></td>
+              {puedeEditar && <td></td>}
+            </tr>
+            {/* Cubicaje: cuánto pesa cada fila (Dany, 01/12). */}
+            <tr className="plano-saldo" data-fila="kilos">
+              <td className="plano-col-lote">Kilos por fila</td>
+              <td className="num mono">{cifra(Math.round(kgTotales))}</td>
+              {columnas.map((f) => {
+                const k = totales.kgFila.get(f) ?? 0;
+                return <td key={f} className="num mono">{k ? cifra(Math.round(k)) : ''}</td>;
               })}
               <td></td>
               {puedeEditar && <td></td>}

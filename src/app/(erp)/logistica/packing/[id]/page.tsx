@@ -38,6 +38,7 @@ import { packingVariosAlmacenes } from '../acciones';
 import { lugarDe } from '@/lib/bodegasSalida';
 import { cargarSalidas } from '@/lib/bodegasSalidaServidor';
 import { EditarDatosPacking } from './EditarDatos';
+import { plantillasDeParametros, CLAVES_PLANTILLAS } from '@/lib/planoEstiba';
 import { CambiarNumeroPacking } from './CambiarNumeroPacking';
 import { PUEDEN_PACKING, rolPuede } from '@/lib/permisosLogistica';
 
@@ -183,7 +184,7 @@ async function CuerpoPlano({ packingId, pk, puedeDespachar }: {
       }
     }
   }
-  const [{ data: lineas }, { data: celdas }, { data: supervisores }] = await Promise.all([
+  const [{ data: lineas }, { data: celdas }, { data: supervisores }, { data: parametros }] = await Promise.all([
     supabase
       .from('packing_lineas')
       .select('lote_id, bultos, peso_neto_kg, bultos_cargados, kg_cargados, motivo_diferencia, detalle_diferencia, lotes(codigo_pallet, codigo_lote, fecha_produccion, sku_presentaciones(skus(codigo, corte, especies(nombre), formatos(nombre)), presentaciones(descripcion, peso_bulto_kg)))')
@@ -197,13 +198,18 @@ async function CuerpoPlano({ packingId, pk, puedeDespachar }: {
     puedeDespachar
       ? supabase.from('usuarios').select('id, nombre').eq('activo', true).in('rol', ['gerencia', 'operaciones', 'almacen', 'comex']).order('nombre')
       : Promise.resolve({ data: [] as { id: string; nombre: string }[] }),
+    //  Plantillas de contenedor (40' y 20'), de Configuración (103).
+    supabase.from('parametros').select('clave, valor').in('clave', CLAVES_PLANTILLAS),
   ]);
+  const plantillas = plantillasDeParametros(new Map((parametros ?? []).map((p) => [String(p.clave), String(p.valor)])));
 
   const emb = Array.isArray(pk.embarques) ? pk.embarques[0] : pk.embarques;
   const sup = Array.isArray(pk.usuarios) ? pk.usuarios[0] : pk.usuarios;
 
   const filasContenedor = Number(pk.filas_contenedor ?? 22);
   const sacosPorFila = Number(pk.sacos_por_fila ?? 61);
+  /* Cubicaje (103): el límite real del contenedor es el peso. */
+  const topeKg = Number(pk.tope_kg ?? 27000) || 27000;
 
   /* ---- Construimos la matriz lote × fila ---- */
   const lotes = (lineas ?? []).map((l) => {
@@ -318,7 +324,8 @@ async function CuerpoPlano({ packingId, pk, puedeDespachar }: {
              nota={conDiferencia.length ? `De ${num(totalBultosCargados)} cargados · ${lotes.length} lotes` : `${lotes.length} lotes distintos`}
              tono={conDiferencia.length ? 'atencion' : undefined} href="#pallets" />
         <Kpi etiqueta={pk.estado === 'cerrado' ? 'Peso despachado' : 'Peso neto'} valor={tm(totalPeso)} sufijo="TM"
-             nota={conDiferencia.length ? `De ${tm(totalPesoCargado, 3)} TM cargadas` : undefined} href="#pallets" />
+             nota={conDiferencia.length ? `De ${tm(totalPesoCargado, 3)} TM cargadas` : `Tope del contenedor: ${tm(topeKg)} TM`}
+             tono={abierto && totalPeso > topeKg * 1.02 ? 'critico' : undefined} href="#plano" />
         <Kpi etiqueta="Filas utilizadas" valor={`${filaMax} / ${filasContenedor}`}
              tono={vacio ? 'neutro' : 'marca'}
              nota={`${sacosPorFila} sacos por fila`}
@@ -387,8 +394,10 @@ async function CuerpoPlano({ packingId, pk, puedeDespachar }: {
               hora_fin: (pk.hora_fin as string)?.slice(0, 5) ?? null,
               filas_contenedor: filasContenedor,
               sacos_por_fila: sacosPorFila,
+              tope_kg: topeKg,
               observaciones: (pk.observaciones as string) ?? null,
             }}
+            plantillas={plantillas}
           />
         )}
       </Panel>
@@ -416,7 +425,7 @@ async function CuerpoPlano({ packingId, pk, puedeDespachar }: {
         />
       </Panel>
 
-      <Panel id="plano" titulo={`Plano de estiba · ${filasContenedor} filas de ${sacosPorFila} sacos`}>
+      <Panel id="plano" titulo={`Plano de estiba · ${filasContenedor} filas de ${sacosPorFila} sacos · tope ${tm(topeKg)} TM`}>
         {/*
           El plano es editable: el sistema lo propone con criterio FIFO, pero
           en el muelle mandan cosas que el programa no sabe —lo que se descarga
@@ -431,7 +440,9 @@ async function CuerpoPlano({ packingId, pk, puedeDespachar }: {
             producto: `${l.especie} · ${l.corte} · ${l.presentacion}`,
             // El plano es de lo CARGADO: así se estibó, saliera después lo que saliera.
             bultos: l.bultosCargados,
+            kg_saco: l.bultosCargados > 0 ? l.pesoCargado / l.bultosCargados : l.pesoBulto,
           }))}
+          topeKg={topeKg}
           celdasIniciales={(celdas ?? []).map((c) => ({
             lote_id: c.lote_id as number,
             fila: Number(c.fila),

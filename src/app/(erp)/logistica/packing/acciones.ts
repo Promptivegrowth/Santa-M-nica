@@ -37,6 +37,7 @@ import { traerTodo } from '@/lib/traerTodo';
 import { numeroDePallet } from '@/lib/palletPartes';
 import { cargarSalidas } from '@/lib/bodegasSalidaServidor';
 import { ROLES_LIBERAN_CUALQUIER_RESERVA, listaDeRoles } from '@/lib/permisosVentas';
+import { reacomodarPlano } from '@/lib/planoEstiba';
 
 export type Resultado =
   | { ok: true; mensaje: string }
@@ -98,6 +99,41 @@ async function comprobarAbierto(packingId: number) {
    ========================================================================== */
 
 export type CeldaPlano = { lote_id: number; fila: number; sacos: number };
+
+/**
+ * Dany (01/12): el plano sigue a lo cargado. Después de agregar o quitar un
+ * pallet, o de cambiar filas o sacos por fila, se reacomoda conservando su
+ * orden (ver src/lib/planoEstiba.ts) y se guarda de una vez (103). Devuelve
+ * una frase para el mensaje, o '' si no hubo nada que decir.
+ */
+async function reacomodar(packingId: number): Promise<string> {
+  const supabase = await crearClienteServidor();
+  const [{ data: pk }, { data: lineas }, { data: celdas }] = await Promise.all([
+    supabase.from('packing_lists').select('filas_contenedor, sacos_por_fila').eq('id', packingId).maybeSingle(),
+    supabase.from('packing_lineas').select('lote_id, bultos, lotes(fecha_produccion)').eq('packing_list_id', packingId),
+    supabase.from('plano_estiba').select('lote_id, fila, sacos').eq('packing_list_id', packingId),
+  ]);
+  if (!pk) return '';
+  //  Un pallet puede ir en varias líneas (de varios almacenes): en el plano es uno.
+  const porLote = new Map<number, { lote_id: number; bultos: number; fecha: string }>();
+  for (const l of lineas ?? []) {
+    const lote = Array.isArray(l.lotes) ? l.lotes[0] : l.lotes;
+    const x = porLote.get(Number(l.lote_id)) ?? { lote_id: Number(l.lote_id), bultos: 0, fecha: String(lote?.fecha_produccion ?? '') };
+    x.bultos += Number(l.bultos ?? 0);
+    porLote.set(x.lote_id, x);
+  }
+  const filas = Number(pk.filas_contenedor);
+  const r = reacomodarPlano(
+    (celdas ?? []).map((c) => ({ lote_id: Number(c.lote_id), fila: Number(c.fila), sacos: Number(c.sacos) })),
+    [...porLote.values()], filas, Number(pk.sacos_por_fila),
+  );
+  const { error } = await supabase.rpc('plano_reemplazar', { p_packing_list_id: packingId, p_celdas: r.celdas });
+  if (error) return ` El plano no se pudo reacomodar (${mensajeDeBase(error, 'error')}): revíselo.`;
+  const usadas = new Set(r.celdas.map((c) => c.fila)).size;
+  return r.sinLugar > 0
+    ? ` Ojo: ${r.sinLugar} sacos no caben en las ${filas} filas del contenedor. Suba los sacos por fila (cubicaje) o quite pallets.`
+    : ` El plano de estiba se reacomodó solo: ${usadas} de ${filas} filas.`;
+}
 
 /**
  * Guarda el plano entero de una vez.
@@ -194,23 +230,13 @@ export async function guardarPlano(packingId: number, celdas: CeldaPlano[]): Pro
   }
 
   /* ---- Se rehace el plano ----
-     Borrar y reinsertar es más simple y más seguro que ir comparando celda a
-     celda: el plano de un contenedor son unas decenas de filas, no miles. */
-  const { error: errorBorrar } = await supabase
-    .from('plano_estiba').delete().eq('packing_list_id', packingId);
-  if (errorBorrar) return { ok: false, mensaje: mensajeDeBase(errorBorrar, 'No se pudo limpiar el plano') };
-
-  if (utiles.length > 0) {
-    const { error } = await supabase.from('plano_estiba').insert(
-      utiles.map((c) => ({
-        packing_list_id: packingId,
-        lote_id: c.lote_id,
-        fila: c.fila,
-        sacos: c.sacos,
-      }))
-    );
-    if (error) return { ok: false, mensaje: mensajeDeBase(error, 'No se pudo guardar el plano') };
-  }
+     Borrar y reinsertar, en una sola transacción (plano_reemplazar, 103): si
+     algo falla, queda el plano de antes y no uno vacío. */
+  const { error } = await supabase.rpc('plano_reemplazar', {
+    p_packing_list_id: packingId,
+    p_celdas: utiles.map((c) => ({ lote_id: c.lote_id, fila: c.fila, sacos: c.sacos })),
+  });
+  if (error) return { ok: false, mensaje: mensajeDeBase(error, 'No se pudo guardar el plano') };
 
   const filasUsadas = porFila.size;
   const totalSacos = [...porFila.values()].reduce((s, n) => s + n, 0);
@@ -228,6 +254,32 @@ export async function guardarPlano(packingId: number, celdas: CeldaPlano[]): Pro
     ok: true,
     mensaje: `Plano guardado: ${totalSacos} sacos repartidos en ${filasUsadas} de ${filasMax} filas.`,
   };
+}
+
+/**
+ * Cubicaje (Dany, 01/12): cambiar solo los sacos por fila desde el plano,
+ * cuando lo cargado no cabe en 22 × 61 pero el peso sí entra (sacos de 20 kg
+ * ocupan menos). El plano se reacomoda con el cupo nuevo, en el mismo orden.
+ */
+export async function cambiarCupoPorFila(packingId: number, cupo: number): Promise<Resultado> {
+  const permiso = await autorizar();
+  if (permiso.error) return { ok: false, mensaje: permiso.error };
+  const estado = await comprobarAbierto(packingId);
+  if (estado.error) return { ok: false, mensaje: estado.error };
+  if (!Number.isInteger(cupo) || cupo <= 0 || cupo > 500) {
+    return { ok: false, mensaje: 'Los sacos por fila van en número entero, entre 1 y 500.' };
+  }
+  const supabase = await crearClienteServidor();
+  const { error } = await supabase.from('packing_lists').update({ sacos_por_fila: cupo }).eq('id', packingId);
+  if (error) return { ok: false, mensaje: mensajeDeBase(error, 'No se pudo cambiar el cupo') };
+  await supabase.rpc('registrar_evento', {
+    p_entidad: 'packing_lists', p_entidad_id: packingId, p_tipo: 'cupo_fila_cambiado',
+    p_descripcion: `Sacos por fila de ${estado.packing!.codigo}: de ${estado.packing!.sacos_por_fila} a ${cupo}`,
+    p_severidad: 'info',
+  }).then(() => undefined, () => undefined);
+  const plano = await reacomodar(packingId);
+  refrescar(packingId);
+  return { ok: true, mensaje: `Ahora van ${cupo} sacos por fila.${plano}` };
 }
 
 /** Vuelve a proponer el plano con el criterio FIFO de la base de datos. */
@@ -823,13 +875,14 @@ export async function agregarLoteAlPacking(
     pasado = ' ' + r.mensaje;
   }
 
+  //  Dany (01/12): el pallet entra solo en el plano, a continuación de lo cargado.
+  const plano = await reacomodar(packingId);
+
   refrescar(packingId);
   revalidatePath('/almacenes/reservas');
   return {
     ok: true,
-    mensaje:
-      `Pallet ${lote?.codigo_pallet} agregado con ${bultos} bultos.${pasado} ` +
-      'Acuérdese de colocarlo en el plano de estiba antes de despachar.',
+    mensaje: `Pallet ${lote?.codigo_pallet} agregado con ${bultos} bultos.${pasado}${plano}`,
   };
 }
 
@@ -931,17 +984,17 @@ export async function quitarLoteDelPacking(packingId: number, loteId: number): P
 
   const supabase = await crearClienteServidor();
 
-  // Se quita también del plano: dejarlo ahí produciría un plano que reparte
-  // sacos de un lote que ya no está cargado.
-  await supabase.from('plano_estiba').delete().eq('packing_list_id', packingId).eq('lote_id', loteId);
   const { error } = await supabase
     .from('packing_lineas').delete().eq('packing_list_id', packingId).eq('lote_id', loteId);
 
   if (error) return { ok: false, mensaje: mensajeDeBase(error, 'No se pudo quitar') };
   await devolverApartadoAjeno(packingId, loteId);
 
+  // Sale también del plano, y lo que iba detrás avanza a ocupar su hueco (Dany, 01/12).
+  const plano = await reacomodar(packingId);
+
   refrescar(packingId);
-  return { ok: true, mensaje: 'Pallet quitado del packing y del plano.' };
+  return { ok: true, mensaje: `Pallet quitado del packing.${plano}` };
 }
 
 /* ==========================================================================
@@ -960,6 +1013,8 @@ export type DatosPacking = {
   hora_fin: string | null;
   filas_contenedor: number;
   sacos_por_fila: number;
+  /** Cubicaje (103): peso neto máximo del contenedor. */
+  tope_kg?: number;
   observaciones: string | null;
 };
 
@@ -974,26 +1029,19 @@ export async function guardarDatosPacking(packingId: number, d: DatosPacking): P
     return { ok: false, mensaje: 'Las filas y los sacos por fila tienen que ser mayores que cero.' };
   }
 
+  if (d.tope_kg !== undefined && !(d.tope_kg > 0)) {
+    return { ok: false, mensaje: 'El tope de peso del contenedor tiene que ser mayor que cero.' };
+  }
+
   /*
-   * Achicar el contenedor con un plano ya hecho dejaría sacos colocados en
-   * filas que dejan de existir. Se avisa en vez de romperlo en silencio.
+   * Dany (01/12): cambiar filas o sacos por fila ya no choca con el plano
+   * hecho: se guarda y el plano se reacomoda con el contenedor nuevo, en el
+   * mismo orden. Si no cabe, se dice cuántos sacos quedan sin lugar.
    */
   const supabase = await crearClienteServidor();
-  const { data: fuera } = await supabase
-    .from('plano_estiba')
-    .select('fila')
-    .eq('packing_list_id', packingId)
-    .gt('fila', d.filas_contenedor)
-    .limit(1);
-
-  if ((fuera ?? []).length > 0) {
-    return {
-      ok: false,
-      mensaje:
-        `No se puede reducir a ${d.filas_contenedor} filas: el plano ya tiene sacos colocados más allá. ` +
-        'Recoloque esos sacos primero, o rehaga el plano.',
-    };
-  }
+  const pkAntes = estado.packing!;
+  const cambiaContenedor = Number(pkAntes.filas_contenedor) !== d.filas_contenedor ||
+    Number(pkAntes.sacos_por_fila) !== d.sacos_por_fila;
 
   const texto = (v: string | null) => (v?.trim() ? v.trim() : null);
 
@@ -1011,14 +1059,17 @@ export async function guardarDatosPacking(packingId: number, d: DatosPacking): P
       hora_fin: d.hora_fin || null,
       filas_contenedor: d.filas_contenedor,
       sacos_por_fila: d.sacos_por_fila,
+      ...(d.tope_kg !== undefined ? { tope_kg: d.tope_kg } : {}),
       observaciones: texto(d.observaciones),
     })
     .eq('id', packingId);
 
   if (error) return { ok: false, mensaje: mensajeDeBase(error, 'No se pudo guardar') };
 
+  const plano = cambiaContenedor ? await reacomodar(packingId) : '';
+
   refrescar(packingId);
-  return { ok: true, mensaje: 'Datos del embarque guardados.' };
+  return { ok: true, mensaje: `Datos del embarque guardados.${plano}` };
 }
 
 /* ==========================================================================

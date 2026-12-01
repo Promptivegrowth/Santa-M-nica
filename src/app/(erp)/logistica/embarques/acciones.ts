@@ -376,6 +376,8 @@ export type DatosPackingNuevo = {
   precinto: string | null;
   filas_contenedor: number;
   sacos_por_fila: number;
+  /** Cubicaje (103): peso neto máximo del contenedor. */
+  tope_kg?: number;
   supervisor_id: string | null;
   turno: 'dia' | 'noche';
   fecha_carga: string | null;
@@ -439,6 +441,7 @@ export async function crearPacking(d: DatosPackingNuevo): Promise<Resultado> {
       precinto: d.precinto?.trim() || null,
       filas_contenedor: d.filas_contenedor,
       sacos_por_fila: d.sacos_por_fila,
+      ...(d.tope_kg && d.tope_kg > 0 ? { tope_kg: d.tope_kg } : {}),
       supervisor_id: d.supervisor_id || null,
       turno: d.turno,
       fecha_carga: d.fecha_carga || null,
