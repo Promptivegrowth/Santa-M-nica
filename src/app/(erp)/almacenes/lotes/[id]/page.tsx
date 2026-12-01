@@ -33,6 +33,7 @@ import { veCostos, rolPuedeVerRuta, type Rol } from '@/lib/navegacion';
 import { uno, campo } from '@/lib/relaciones';
 import { FormularioDictamen } from '@/components/almacenes/Dictamen';
 import { DividirPallet } from '@/components/almacenes/DividirPallet';
+import { PasarSaldo } from '@/components/almacenes/PasarSaldo';
 import { motivosCalidad } from '@/app/(erp)/almacenes/calidad/acciones';
 
 export const dynamic = 'force-dynamic';
@@ -419,6 +420,19 @@ async function CuerpoLote({
             </div>
           )}
           <DividirPallet
+            loteId={loteId}
+            pallet={lote.codigo_pallet as string}
+            puede={['gerencia', 'operaciones', 'almacen'].includes(usuario?.rol ?? '')}
+            posiciones={(existencias ?? []).map((e) => ({
+              almacen_id: Number(e.almacen_id),
+              almacen: campo(e.almacenes, 'nombre'),
+              bultos: Number(e.bultos),
+              kg: Number(e.peso_neto_kg),
+              libre_kg: Number((stock ?? []).find((v) => Number(v.almacen_id) === Number(e.almacen_id))?.disponible_kg ?? 0),
+            }))}
+          />
+          {/* 102 · Dany (01/12): el saldo que quedó se suma a un pallet que entra. */}
+          <PasarSaldo
             loteId={loteId}
             pallet={lote.codigo_pallet as string}
             puede={['gerencia', 'operaciones', 'almacen'].includes(usuario?.rol ?? '')}
