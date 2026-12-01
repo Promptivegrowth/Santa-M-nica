@@ -26,6 +26,7 @@ import {
   type TipoAjuste, type PosicionPallet,
 } from './acciones';
 import { accionSegura } from '@/lib/accionSegura';
+import { repartirEnPartes } from '@/lib/palletPartes';
 
 export type MotivoAjuste = {
   id: number;
@@ -142,6 +143,9 @@ export function FormularioAjuste({
      envejecido (otro usuario reservó mientras se llenaba el formulario). */
   const tocaReservas = excesoReservado > 0.001 || aviso?.tipo === 'confirmar';
   const restaSinStock = !!pos && meta.signo === -1 && pos.bultos === 0 && pos.fisico_kg <= 0;
+  /* Dany (01/12): un pallet de varias fechas se ajusta entero; aquí se ve de qué fecha sale cada parte. */
+  const enPartes = !!pos && pos.partes.length > 1;
+  const reparto = enPartes && peso > 0 && !quedaNegativo ? repartirEnPartes(pos.partes, meta.signo, bultos, peso) : null;
 
   function buscar() {
     setAviso(null);
@@ -236,6 +240,12 @@ export function FormularioAjuste({
             <div>
               <strong className="mono">{pos.pallet}</strong> · {pos.almacen}
               <small>{pos.producto}</small>
+              {enPartes && (
+                <small data-pista="partes">
+                  Pallet armado en {pos.partes.length} fechas:{' '}
+                  {pos.partes.map((p) => `${p.pallet} (${p.bultos} bultos · ${cifra(p.fisico_kg)} kg)`).join(' + ')}
+                </small>
+              )}
             </div>
             <dl>
               <div><dt>Físico</dt><dd>{pos.bultos} bultos · {cifra(pos.fisico_kg)} kg</dd></div>
@@ -356,6 +366,13 @@ export function FormularioAjuste({
           <p className="form-pista" data-pista="queda">
             Después: <b>{bultosDespues} bultos · {cifra(kgDespues)} kg</b> en {pos.almacen}
             {' '}(ahora {pos.bultos} bultos · {cifra(pos.fisico_kg)} kg).
+          </p>
+        )}
+        {reparto && (
+          <p className="form-pista" data-pista="reparto">
+            {meta.signo === 1 ? 'Se suma a ' : 'Sale de '}
+            {reparto.map((x) => `${x.pallet}: ${x.bultos} bultos · ${cifra(x.peso_kg)} kg`).join(' y ')}
+            {meta.signo === -1 && reparto.length > 1 ? ' (primero la fecha más antigua).' : '.'}
           </p>
         )}
         {restaSinStock && (

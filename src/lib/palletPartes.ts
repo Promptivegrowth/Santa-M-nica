@@ -23,3 +23,55 @@ export function numeroDePallet(codigo: string): string | null {
   const m = /^[A-Z]+\s+[A-Z]{1,2}\d{1,2}\s+(\d{2})\s+(\d{4,6})$/.exec(String(codigo ?? '').trim().toUpperCase());
   return m ? `${m[1]} ${m[2]}` : null;
 }
+
+/** Una parte de un pallet de varias fechas, con su stock en una bodega. */
+export type ParteDePallet = {
+  lote_id: number;
+  pallet: string;
+  fecha: string;
+  bultos: number;
+  fisico_kg: number;
+  reservado_kg: number;
+};
+
+/** Lo que se registra en cada parte. */
+export type Reparto = { lote_id: number; pallet: string; bultos: number; peso_kg: number };
+
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+
+/**
+ * Reparte un ajuste del pallet entero entre sus partes (Dany, 01/12: «este
+ * pallet tiene 50, solo está jalando de una fecha»).
+ *  · Si suma, va a la parte más nueva.
+ *  · Si resta, sale primero de lo más antiguo (FIFO), pero dejando para el
+ *    final las partes con kilos apartados para un pedido. Los kilos acompañan
+ *    a los bultos según el peso de cada parte; la última parte que da bultos
+ *    se lleva el resto de los kilos.
+ * Devuelve null si el pallet no alcanza.
+ */
+export function repartirEnPartes(partes: ParteDePallet[], signo: 1 | -1, bultos: number, pesoKg: number): Reparto[] | null {
+  const orden = [...partes].sort((a, b) => a.fecha.localeCompare(b.fecha) || a.lote_id - b.lote_id);
+  if (!orden.length || !(pesoKg > 0)) return null;
+  if (signo === 1) {
+    const u = orden[orden.length - 1];
+    return [{ lote_id: u.lote_id, pallet: u.pallet, bultos, peso_kg: r3(pesoKg) }];
+  }
+  orden.sort((a, b) => Number(a.reservado_kg > 0.001) - Number(b.reservado_kg > 0.001));
+  let restoB = bultos;
+  let restoK = r3(pesoKg);
+  const salida: Reparto[] = [];
+  for (const p of orden) {
+    if (restoB <= 0 && restoK <= 0.0005) break;
+    if (p.bultos <= 0 && p.fisico_kg <= 0.0005) continue;
+    const b = Math.min(restoB, p.bultos);
+    const k = restoB - b > 0 || bultos === 0
+      ? Math.min(restoK, b > 0 ? r3(b * p.fisico_kg / p.bultos) : p.fisico_kg)
+      : Math.min(restoK, p.fisico_kg);
+    if (bultos > 0 && b === 0 && restoB > 0) continue;
+    if (b === 0 && k <= 0.0005) continue;
+    salida.push({ lote_id: p.lote_id, pallet: p.pallet, bultos: b, peso_kg: r3(k) });
+    restoB -= b;
+    restoK = r3(restoK - k);
+  }
+  return restoB > 0 || restoK > 0.0005 ? null : salida;
+}

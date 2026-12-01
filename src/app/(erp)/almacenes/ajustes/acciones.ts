@@ -31,6 +31,7 @@ import { revalidatePath } from 'next/cache';
 import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servidor';
 import { uno, campo } from '@/lib/relaciones';
 import { NOMBRE_ROL, type Rol } from '@/lib/navegacion';
+import { numeroDePallet, repartirEnPartes, type ParteDePallet } from '@/lib/palletPartes';
 
 export type TipoAjuste = 'ajuste_positivo' | 'ajuste_negativo' | 'salida_merma' | 'salida_muestra' | 'salida_reproceso';
 
@@ -55,6 +56,12 @@ export type PosicionPallet = {
   disponible_kg: number;
   kg_por_bulto: number;
   reservas: { pedido: string; kg: number; estado: string }[];
+  /**
+   * Dany (01/12): un pallet armado en varias fechas (FL J24 26 33284 + NU J25
+   * 26 33284) se ve como UNO, con sus cifras sumadas; aquí van sus partes, de
+   * la más antigua a la más nueva. Vacío si el pallet es de una sola fecha.
+   */
+  partes: ParteDePallet[];
 };
 
 export type DatosAjuste = {
@@ -114,16 +121,39 @@ export async function registrarAjuste(d: DatosAjuste): Promise<ResultadoAjuste> 
   if (!(d.peso_kg > 0)) return { ok: false, mensaje: 'Indique los kilos (más de cero).' };
 
   const supabase = await crearClienteServidor();
-  const { data, error } = await supabase.rpc('stock_ajustar', {
-    p_lote_id: d.lote_id,
-    p_almacen_id: d.almacen_id,
-    p_tipo: d.tipo,
-    p_bultos: d.bultos,
-    p_peso_kg: d.peso_kg,
-    p_motivo_id: d.motivo_id,
-    p_detalle: d.detalle ?? '',
-    p_tocar_reservas: Boolean(d.tocar_reservas),
-  });
+
+  /*
+   * Un pallet de varias fechas: el reparto entre sus partes se hace aquí con
+   * las cifras de ahora (no con las que vio la pantalla) y la base registra
+   * todas las partes en una sola transacción (stock_ajustar_partes, 101).
+   */
+  const posicion = (await posicionesDePallet({ loteId: d.lote_id })).find((p) => p.almacen_id === d.almacen_id);
+  const partes = posicion && posicion.partes.length > 1 ? posicion.partes : null;
+  const signo = d.tipo === 'ajuste_positivo' ? 1 : -1;
+  const reparto = partes ? repartirEnPartes(partes, signo, d.bultos, d.peso_kg) : null;
+  if (partes && !reparto) {
+    return { ok: false, mensaje: `El pallet ${posicion!.pallet} tiene ${bultos(posicion!.bultos)} · ${kg(posicion!.fisico_kg)} kg: no alcanza para restar eso.` };
+  }
+
+  const { data, error } = reparto
+    ? await supabase.rpc('stock_ajustar_partes', {
+        p_partes: reparto.map((x) => ({ lote_id: x.lote_id, bultos: x.bultos, peso_kg: x.peso_kg })),
+        p_almacen_id: d.almacen_id,
+        p_tipo: d.tipo,
+        p_motivo_id: d.motivo_id,
+        p_detalle: d.detalle ?? '',
+        p_tocar_reservas: Boolean(d.tocar_reservas),
+      })
+    : await supabase.rpc('stock_ajustar', {
+        p_lote_id: d.lote_id,
+        p_almacen_id: d.almacen_id,
+        p_tipo: d.tipo,
+        p_bultos: d.bultos,
+        p_peso_kg: d.peso_kg,
+        p_motivo_id: d.motivo_id,
+        p_detalle: d.detalle ?? '',
+        p_tocar_reservas: Boolean(d.tocar_reservas),
+      });
 
   if (error) {
     /* La base rechaza la primera vez que se tocan kilos reservados y deja la
@@ -132,13 +162,31 @@ export async function registrarAjuste(d: DatosAjuste): Promise<ResultadoAjuste> 
     return { ok: false, mensaje: error.message };
   }
 
-  const r = data as {
+  type Respuesta = {
     documento: string; pallet: string; almacen: string;
     bultos_antes: number; kg_antes: number; bultos_despues: number; kg_despues: number;
     reservas_reducidas: { pedido: string | null; kg_antes: number; kg_despues: number }[];
   };
+  const respuestas = (reparto ? data : [data]) as Respuesta[];
 
-  refrescar(d.lote_id);
+  for (const id of reparto ? reparto.map((x) => x.lote_id) : [d.lote_id]) refrescar(id);
+
+  /* Las cifras del pallet entero: antes y después suman todas sus partes. */
+  const r = reparto && posicion
+    ? {
+        documento: respuestas.map((x) => x.documento).join(', '),
+        pallet: posicion.pallet,
+        almacen: respuestas[0].almacen,
+        bultos_antes: posicion.bultos,
+        kg_antes: posicion.fisico_kg,
+        bultos_despues: posicion.bultos + signo * d.bultos,
+        kg_despues: posicion.fisico_kg + signo * d.peso_kg,
+        reservas_reducidas: respuestas.flatMap((x) => x.reservas_reducidas ?? []),
+      }
+    : respuestas[0];
+  const porParte = reparto && reparto.length > 1
+    ? ' Por fecha: ' + reparto.map((x) => `${x.pallet} ${bultos(x.bultos)} · ${kg(x.peso_kg)} kg`).join('; ') + '.'
+    : '';
 
   const reducidas = r.reservas_reducidas ?? [];
   const detalleReservas = reducidas.length
@@ -154,7 +202,7 @@ export async function registrarAjuste(d: DatosAjuste): Promise<ResultadoAjuste> 
     mensaje:
       `${NOMBRE[d.tipo]} ${r.documento} registrada. El pallet ${r.pallet} en ${r.almacen} pasó de ` +
       `${bultos(r.bultos_antes)} · ${kg(Number(r.kg_antes))} kg a ${bultos(r.bultos_despues)} · ` +
-      `${kg(Number(r.kg_despues))} kg. Queda en el Kardex y en el historial del pallet.` + detalleReservas,
+      `${kg(Number(r.kg_despues))} kg. Queda en el Kardex y en el historial del pallet.` + porParte + detalleReservas,
   };
 }
 
@@ -177,9 +225,10 @@ export async function posicionesDePallet(
   const texto = (filtro.texto ?? '').trim().replace(/[%,()]/g, ' ');
   if (!filtro.loteId && texto.length < 3) return [];
 
+  const SELECT = 'lote_id, almacen_id, bultos, peso_neto_kg, almacenes(nombre), lotes!inner(codigo_pallet, fecha_produccion, sku_presentacion_id, sku_presentaciones(skus(codigo, corte, especies(nombre)), presentaciones(peso_bulto_kg)))';
   let consulta = supabase
     .from('existencias')
-    .select('lote_id, almacen_id, bultos, peso_neto_kg, almacenes(nombre), lotes!inner(codigo_pallet, sku_presentaciones(skus(codigo, corte, especies(nombre)), presentaciones(peso_bulto_kg)))')
+    .select(SELECT)
     .order('peso_neto_kg', { ascending: false })
     .limit(25);
   consulta = filtro.loteId
@@ -187,8 +236,29 @@ export async function posicionesDePallet(
     : consulta.ilike('lotes.codigo_pallet', `%${texto}%`);
 
   const { data: filas } = await consulta;
-  const lista = filas ?? [];
-  if (!lista.length) return [];
+  const encontradas = filas ?? [];
+  if (!encontradas.length) return [];
+
+  /*
+   * Dany (01/12): «este pallet tiene 50, solo está jalando de una fecha». Si
+   * lo encontrado es parte de un pallet armado en varias fechas, se traen las
+   * otras partes (mismo año y número, mismo producto) que tienen stock.
+   */
+  const loteDe = (f: (typeof encontradas)[number]) => uno<Record<string, unknown>>(f.lotes);
+  const numeros = [...new Set(encontradas.map((f) => numeroDePallet(String(loteDe(f)?.codigo_pallet ?? ''))).filter((n): n is string => Boolean(n)))];
+  const hermanas = (await Promise.all(numeros.slice(0, 10).map((n) =>
+    supabase.from('existencias').select(SELECT)
+      .ilike('lotes.codigo_pallet', `%${n}`)
+      .gt('peso_neto_kg', 0)
+      .limit(20)
+  ))).flatMap((x) => x.data ?? []);
+  const vistas = new Set<string>();
+  const lista = [...encontradas, ...hermanas].filter((f) => {
+    const k = `${f.lote_id}-${f.almacen_id}`;
+    if (vistas.has(k)) return false;
+    vistas.add(k);
+    return true;
+  });
 
   const ids = [...new Set(lista.map((f) => Number(f.lote_id)))];
   const [{ data: stock }, { data: reservas }] = await Promise.all([
@@ -201,7 +271,7 @@ export async function posicionesDePallet(
       .in('estado', ['activa', 'en_preparacion']),
   ]);
 
-  return lista.map((f) => {
+  const sueltas = lista.map((f) => {
     const lote = uno<Record<string, unknown>>(f.lotes);
     const sp = uno<Record<string, unknown>>(lote?.sku_presentaciones);
     const sku = uno<Record<string, unknown>>(sp?.skus);
@@ -228,6 +298,48 @@ export async function posicionesDePallet(
           estado: String(r.estado),
         };
       }),
+      partes: [] as ParteDePallet[],
+      fecha: String(lote?.fecha_produccion ?? ''),
+      grupo: (() => {
+        const n = numeroDePallet(String(lote?.codigo_pallet ?? ''));
+        return n ? `${n}|${lote?.sku_presentacion_id}|${f.almacen_id}` : `${f.lote_id}-${f.almacen_id}`;
+      })(),
     };
   });
+
+  /*
+   * Las partes de un mismo pallet en la misma bodega van en UNA posición:
+   * bultos, kilos, reservado y disponible suman; el lote es el de la parte
+   * más antigua y el código muestra todos. Las partes ya vacías no cuentan
+   * si hay otras con stock.
+   */
+  const grupos = new Map<string, typeof sueltas>();
+  for (const p of sueltas) grupos.set(p.grupo, [...(grupos.get(p.grupo) ?? []), p]);
+  const salida: PosicionPallet[] = [];
+  for (const g of grupos.values()) {
+    const conStock = g.filter((p) => p.bultos > 0 || p.fisico_kg > 0.0005);
+    const partes = (conStock.length > 1 ? conStock : g)
+      .sort((x, y) => x.fecha.localeCompare(y.fecha) || x.lote_id - y.lote_id);
+    //  La búsqueda pudo encontrar solo una parte vacía: si no es del pallet buscado, no se agrega.
+    const { fecha: _f, grupo: _g, ...primera } = partes[0];
+    void _f; void _g;
+    if (partes.length === 1) { salida.push(primera); continue; }
+    const suma = (k: 'bultos' | 'fisico_kg' | 'reservado_kg' | 'bloqueado_kg' | 'disponible_kg') =>
+      partes.reduce((t, p) => t + p[k], 0);
+    salida.push({
+      ...primera,
+      pallet: partes.map((p) => p.pallet).join(' + '),
+      bultos: suma('bultos'),
+      fisico_kg: suma('fisico_kg'),
+      reservado_kg: suma('reservado_kg'),
+      bloqueado_kg: suma('bloqueado_kg'),
+      disponible_kg: suma('disponible_kg'),
+      reservas: partes.flatMap((p) => p.reservas),
+      partes: partes.map((p) => ({
+        lote_id: p.lote_id, pallet: p.pallet, fecha: p.fecha,
+        bultos: p.bultos, fisico_kg: p.fisico_kg, reservado_kg: p.reservado_kg,
+      })),
+    });
+  }
+  return salida.sort((x, y) => y.fisico_kg - x.fisico_kg);
 }
