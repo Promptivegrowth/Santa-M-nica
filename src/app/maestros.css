@@ -282,8 +282,18 @@ tr[data-abierta="si"] > td:first-child { box-shadow: inset 3px 0 0 var(--acento)
 
 .reservar-mensaje { margin-block-start: .5rem; }
 
+/* La barra de lo marcado, fija abajo mientras se baja por una lista larga de pallets (Isaac 01/12). */
+.reservar-flotante {
+  position: fixed; bottom: 0; z-index: 40;
+  margin: 0; border-radius: 4px 4px 0 0; border-block-end: none;
+  box-shadow: 0 -6px 18px rgb(0 0 0 / .14);
+}
+.reservar-flotante .reservar-confirma { border-block-start: none; padding-block: .6rem; }
+
 @media (max-width: 560px) {
   .reservar-confirma { flex-direction: column; align-items: stretch; }
+  /* En columna, la base de 18rem se volvía ALTURA: la barra de lo marcado medía media pantalla. */
+  .reservar-campo { flex-basis: auto; }
 }
 
 

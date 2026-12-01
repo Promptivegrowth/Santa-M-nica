@@ -31,7 +31,8 @@
  *  lo que falte. Debajo se ve cuánto suman y cuánto cubren antes de apartar.
  * ============================================================================
  */
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
+import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { Icono } from '@/components/estructura/Icono';
 import {
@@ -94,6 +95,65 @@ export function FilaCobertura({
     });
     setAviso(null);
   }
+
+  /*
+   * Isaac (01/12): «sigue fallando el scroll hacia abajo, debería dejar fijo lo
+   * comprometido en los pallets». La lista en su propio recuadro no bastaba: el
+   * recuadro era más alto que su pantalla, había que bajar la página y la barra
+   * se iba por arriba. Ahora la lista va con la página (un solo scroll) y, en
+   * cuanto la barra de arriba sale de la vista y la lista sigue en pantalla, la
+   * misma barra aparece FIJA abajo, con la suma y el botón de apartar. Va por
+   * portal a <body>: dentro de la tabla de cobertura (overflow-x) ni sticky ni
+   * fixed son fiables.
+   */
+  const refBarra = useRef<HTMLDivElement>(null);
+  const refLista = useRef<HTMLDivElement>(null);
+  const refFlota = useRef<HTMLDivElement>(null);
+  const remedir = useRef<() => void>(() => {});
+  const ultimo = useRef<{ left: number; width: number; bottom: number; alto: number } | null>(null);
+  /* bottom: al llegar al final de la lista la barra se queda pegada a ella (como un sticky) y no tapa lo que sigue. */
+  const [flotante, setFlotante] = useState<{ left: number; width: number; bottom: number; alto: number } | null>(null);
+  const hayLista = !!opciones && opciones.candidatos.length > 0;
+  useEffect(() => {
+    ultimo.current = null;
+    if (!hayLista) return;
+    let cuadro = 0;
+    const medir = () => {
+      cuadro = 0;
+      const barra = refBarra.current?.getBoundingClientRect();
+      const lista = refLista.current?.getBoundingClientRect();
+      if (!barra || !lista) { setFlotante(null); return; }
+      const ventana = window.innerHeight;
+      const alto = refFlota.current?.offsetHeight ?? 72;
+      // La barra de arriba ya no se ve y la lista sigue en pantalla. Al final de la lista la barra
+      // va pegada a ella, en su hueco, y sube con ella: se comporta como un sticky de verdad.
+      const mostrar = barra.bottom < 8 && lista.bottom > 0 && lista.top < ventana;
+      if (!mostrar) { if (ultimo.current) { ultimo.current = null; setFlotante(null); pedir(); } return; }
+      const left = Math.max(lista.left, 0);
+      const width = Math.min(lista.right, window.innerWidth) - left;
+      const bottom = Math.max(0, ventana - lista.bottom);
+      const p = ultimo.current;
+      if (p && p.left === left && p.width === width && p.bottom === bottom && p.alto === alto) return;
+      ultimo.current = { left, width, bottom, alto };
+      setFlotante(ultimo.current);
+      // Al aparecer, la barra cambia el hueco bajo la lista: se vuelve a medir con la página ya movida.
+      pedir();
+    };
+    const pedir = () => { if (!cuadro) cuadro = requestAnimationFrame(medir); };
+    // En captura: así se entera aunque lo que desplace sea un contenedor y no la ventana.
+    document.addEventListener('scroll', pedir, { capture: true, passive: true });
+    window.addEventListener('resize', pedir);
+    remedir.current = pedir;
+    pedir();
+    return () => {
+      document.removeEventListener('scroll', pedir, { capture: true });
+      window.removeEventListener('resize', pedir);
+      if (cuadro) cancelAnimationFrame(cuadro);
+      setFlotante(null);
+    };
+  }, [hayLista]);
+  // Marcar o desmarcar cambia el alto de la barra (una o dos líneas): se vuelve a medir.
+  useEffect(() => { remedir.current(); }, [marcados, guardando]);
 
   function abrir(conEquivalentes = equivalentes) {
     setAviso(null);
@@ -194,6 +254,52 @@ export function FilaCobertura({
     });
   }
 
+  /** La barra de lo marcado: arriba de la lista, o fija abajo (flota) al bajar por la lista. */
+  function barraMarcados(flota: boolean) {
+    if (!opciones) return null;
+    const lista = opciones.candidatos.filter((l) => marcados.has(clave(l)));
+    const suma = lista.reduce((s, l) => s + l.disponible_kg, 0);
+    const cubre = Math.min(suma, opciones.faltaKg);
+    const eq = lista.filter((l) => l.equivalente).length;
+    if (lista.length === 0) {
+      return (
+        <div className="reservar-confirma" data-bloque={flota ? undefined : 'marcados'} data-marcados="0">
+          <div className="reservar-campo">
+            <span>
+              <b>Ningún pallet marcado</b> · faltan <b>{cifra(opciones.faltaKg)} kg</b> por apartar
+            </span>
+            {!flota && <small>Marque los pallets en la lista: aquí verá cuánto suman y cuánto cubren.</small>}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="reservar-confirma" data-bloque={flota ? undefined : 'marcados'}>
+        <div className="reservar-campo">
+          <span>
+            <b data-marcados={lista.length}>{lista.length} pallet{lista.length === 1 ? '' : 's'} marcado{lista.length === 1 ? '' : 's'}</b>
+            {eq > 0 && <> · <span className="pill pill-atencion">{eq} equivalente{eq === 1 ? '' : 's'}</span></>}
+            {' · '}{cifra(suma)} kg disponibles · cubren <b data-cubre={Math.round(cubre)}>{cifra(cubre)} kg</b> de los {cifra(opciones.faltaKg)} que faltan
+          </span>
+          {!flota && <small>
+            Se aparta en el orden de la tabla, tomando de cada pallet lo que falte.
+            {suma > opciones.faltaKg + 0.001 ? ' Sobra stock marcado: el último pallet se aparta en parte y los que no hagan falta no se tocan.' : ''}
+          </small>}
+        </div>
+        <div className="acciones-fila">
+          <button type="button" className="btn btn-primario" data-accion="apartar-marcados"
+                  onClick={apartarMarcados} disabled={guardando || opciones.faltaKg <= 0}>
+            <Icono nombre="reservas" tamano={15} />
+            {guardando ? 'Apartando…' : `Apartar los ${lista.length} marcado${lista.length === 1 ? '' : 's'}`}
+          </button>
+          <button type="button" className="btn btn-sutil" onClick={() => setMarcados(new Set())} disabled={guardando}>
+            Desmarcar
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <>
       <tr data-abierta={opciones ? 'si' : 'no'} data-linea={pedidoLineaId}>
@@ -288,55 +394,21 @@ export function FilaCobertura({
                       Isaac (30/11): «que quede fijo para saber la cantidad exacta que
                       se separa». Antes era sticky dentro del contenedor de la tabla de
                       cobertura, que desplaza en horizontal y anulaba el sticky: al bajar
-                      se perdía. Ahora la lista de pallets desplaza en su propio recuadro
-                      y esta barra queda siempre a la vista encima, también sin marcados.
+                      se perdía. Ahora está siempre encima de la lista (también sin
+                      marcados) y, al bajar por la lista, se repite fija abajo (01/12).
                     */}
-                    {(() => {
-                      const lista = opciones.candidatos.filter((l) => marcados.has(clave(l)));
-                      const suma = lista.reduce((s, l) => s + l.disponible_kg, 0);
-                      const cubre = Math.min(suma, opciones.faltaKg);
-                      const eq = lista.filter((l) => l.equivalente).length;
-                      if (lista.length === 0) {
-                        return (
-                          <div className="reservar-confirma" data-bloque="marcados" data-marcados="0">
-                            <div className="reservar-campo">
-                              <span>
-                                <b>Ningún pallet marcado</b> · faltan <b>{cifra(opciones.faltaKg)} kg</b> por apartar
-                              </span>
-                              <small>Marque los pallets en la lista: aquí verá cuánto suman y cuánto cubren.</small>
-                            </div>
-                          </div>
-                        );
-                      }
-                      return (
-                        <div className="reservar-confirma" data-bloque="marcados">
-                          <div className="reservar-campo">
-                            <span>
-                              <b data-marcados={lista.length}>{lista.length} pallet{lista.length === 1 ? '' : 's'} marcado{lista.length === 1 ? '' : 's'}</b>
-                              {eq > 0 && <> · <span className="pill pill-atencion">{eq} equivalente{eq === 1 ? '' : 's'}</span></>}
-                              {' · '}{cifra(suma)} kg disponibles · cubren <b data-cubre={Math.round(cubre)}>{cifra(cubre)} kg</b> de los {cifra(opciones.faltaKg)} que faltan
-                            </span>
-                            <small>
-                              Se aparta en el orden de la tabla, tomando de cada pallet lo que falte.
-                              {suma > opciones.faltaKg + 0.001 ? ' Sobra stock marcado: el último pallet se aparta en parte y los que no hagan falta no se tocan.' : ''}
-                            </small>
-                          </div>
-                          <div className="acciones-fila">
-                            <button type="button" className="btn btn-primario" data-accion="apartar-marcados"
-                                    onClick={apartarMarcados} disabled={guardando || opciones.faltaKg <= 0}>
-                              <Icono nombre="reservas" tamano={15} />
-                              {guardando ? 'Apartando…' : `Apartar los ${lista.length} marcado${lista.length === 1 ? '' : 's'}`}
-                            </button>
-                            <button type="button" className="btn btn-sutil" onClick={() => setMarcados(new Set())} disabled={guardando}>
-                              Desmarcar
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })()}
-                    {/* La lista desplaza en su recuadro (encabezado fijo); la barra de arriba no se mueve. */}
-                    <div className="tabla-envoltorio" data-bloque="lista-pallets"
-                         style={{ border: 'none', borderRadius: 0, maxHeight: 'min(60vh, 34rem)', overflowY: 'auto' }}>
+                    <div ref={refBarra}>{barraMarcados(false)}</div>
+                    {flotante && createPortal(
+                      <div ref={refFlota} className="reservar reservar-flotante" data-bloque="marcados-flotante"
+                           style={{ left: flotante.left, width: flotante.width, bottom: flotante.bottom }}>
+                        {barraMarcados(true)}
+                      </div>,
+                      document.body,
+                    )}
+                    {/* La lista va con la página: al bajar, la barra de lo marcado se queda fija abajo.
+                        Mientras flota, la lista deja debajo su hueco para que no tape los últimos pallets. */}
+                    <div ref={refLista} className="tabla-envoltorio" data-bloque="lista-pallets"
+                         style={{ border: 'none', borderRadius: 0, paddingBottom: flotante ? flotante.alto : 0 }}>
                       <table className="datos">
                         <thead>
                           <tr>
