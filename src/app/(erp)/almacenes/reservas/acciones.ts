@@ -22,6 +22,7 @@
 import { revalidatePath } from 'next/cache';
 import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servidor';
 import { traerTodo } from '@/lib/traerTodo';
+import { etiquetaClave } from '@/lib/etiquetas';
 import { equivalentesDeclarados } from '@/lib/equivalentesSku';
 import {
   ROLES_APARTAN_STOCK, ROLES_LIBERAN_CUALQUIER_RESERVA, puedeApartarStock, motivoNoLiberar,
@@ -439,6 +440,14 @@ export type LoteCandidato = {
   sku_presentacion_id: number;
   sku: string;
   equivalente: boolean;
+  /**
+   * Isaac (01/12): «debería indicar de qué producto SKU equivalente es». El
+   * producto completo del pallet (especie · formato · corte), su presentación
+   * con congelamiento y saco, y en qué se diferencia de lo pedido.
+   */
+  producto_detalle: string;
+  presentacion_detalle: string;
+  diferencia: string;
 };
 
 export type OpcionesDeLinea = {
@@ -459,7 +468,7 @@ export async function lotesParaLinea(
 
   const { data: linea } = await supabase
     .from('pedido_lineas')
-    .select('cantidad_tm, sku_presentacion_id, pedidos(tipo_despacho), sku_presentaciones(sku_id, presentaciones(peso_bulto_kg, descripcion), skus(codigo, corte, especie_id, especies(nombre)))')
+    .select('cantidad_tm, sku_presentacion_id, pedidos(tipo_despacho), sku_presentaciones(sku_id, presentaciones(peso_bulto_kg, descripcion, congelamiento), skus(codigo, corte, especie_id, especies(nombre)))')
     .eq('id', pedidoLineaId)
     .maybeSingle();
 
@@ -471,6 +480,7 @@ export async function lotesParaLinea(
   const especie = Array.isArray(sku?.especies) ? sku.especies[0] : sku?.especies;
 
   const producto = `${sku?.codigo ?? ''} · ${especie?.nombre ?? ''} · ${sku?.corte ?? ''}`.trim();
+  const congelaPedido = String(presentacion?.congelamiento ?? '');
   const kgPorBulto = Number(presentacion?.peso_bulto_kg ?? 0) || 1;
 
   const { data: reservado } = await supabase
@@ -499,23 +509,38 @@ export async function lotesParaLinea(
   const { data: deDeclarados } = conEquivalentes && declarados.length
     ? await supabase
         .from('sku_presentaciones')
-        .select('id, skus!inner(codigo, corte, especie_id), presentaciones(descripcion, peso_bulto_kg)')
+        .select('id, skus!inner(codigo, corte, especie_id, especies(nombre), formatos(nombre)), presentaciones(descripcion, peso_bulto_kg, congelamiento)')
         .in('sku_id', declarados)
     : { data: [] };
   const { data: candidatosSku } = conEquivalentes
     ? await supabase
         .from('sku_presentaciones')
-        .select('id, skus!inner(codigo, corte, especie_id), presentaciones(descripcion, peso_bulto_kg)')
+        .select('id, skus!inner(codigo, corte, especie_id, especies(nombre), formatos(nombre)), presentaciones(descripcion, peso_bulto_kg, congelamiento)')
         .eq('skus.especie_id', Number(sku?.especie_id))
         .ilike('skus.corte', String(sku?.corte ?? '').trim())
     : await supabase
         .from('sku_presentaciones')
-        .select('id, skus!inner(codigo, corte, especie_id), presentaciones(descripcion, peso_bulto_kg)')
+        .select('id, skus!inner(codigo, corte, especie_id, especies(nombre), formatos(nombre)), presentaciones(descripcion, peso_bulto_kg, congelamiento)')
         .eq('id', Number(linea.sku_presentacion_id));
   const infoSku = new Map([...(candidatosSku ?? []), ...(deDeclarados ?? [])].map((x) => {
     const s = Array.isArray(x.skus) ? x.skus[0] : x.skus;
     const pr = Array.isArray(x.presentaciones) ? x.presentaciones[0] : x.presentaciones;
+    const esp = Array.isArray(s?.especies) ? s.especies[0] : s?.especies;
+    const fmt = Array.isArray(s?.formatos) ? s.formatos[0] : s?.formatos;
+    const kgSaco = Number(pr?.peso_bulto_kg ?? 0);
+    const congela = String(pr?.congelamiento ?? '');
+    //  Qué cambia respecto de lo pedido: así se ve de un vistazo si sirve.
+    const difs: string[] = [];
+    if (s?.codigo !== sku?.codigo) difs.push(`otro código (se pidió ${sku?.codigo ?? '—'})`);
+    if (pr?.descripcion !== presentacion?.descripcion) difs.push(`otra presentación (se pidió ${presentacion?.descripcion ?? '—'})`);
+    if (congela && congelaPedido && congela !== congelaPedido) {
+      difs.push(`${etiquetaClave(congela).toLowerCase()} (se pidió ${etiquetaClave(congelaPedido).toLowerCase()})`);
+    }
     return [Number(x.id), {
+      producto: [s?.codigo, esp?.nombre, fmt?.nombre, s?.corte].filter(Boolean).join(' · '),
+      presentacion: [pr?.descripcion, congela ? etiquetaClave(congela) : '',
+        kgSaco ? `saco de ${kgSaco.toLocaleString('es-PE', { maximumFractionDigits: 1 })} kg` : ''].filter(Boolean).join(' · '),
+      diferencia: difs.join(' · '),
       //  Un equivalente de otro corte lo dice: «183 "L-P" 2000-4000 · 3 X 7.5 KG».
       texto: String(s?.corte ?? '').trim().toLowerCase() === String(sku?.corte ?? '').trim().toLowerCase()
         ? `${s?.codigo ?? ''} · ${pr?.descripcion ?? ''}`
@@ -562,6 +587,9 @@ export async function lotesParaLinea(
       sku_presentacion_id: spId,
       sku: infoSku.get(spId)?.texto ?? '',
       equivalente: spId !== Number(linea.sku_presentacion_id),
+      producto_detalle: infoSku.get(spId)?.producto ?? '',
+      presentacion_detalle: infoSku.get(spId)?.presentacion ?? '',
+      diferencia: infoSku.get(spId)?.diferencia ?? '',
     };
   })
     //  Primero los del SKU pedido; los equivalentes, después. Dentro de cada
@@ -608,8 +636,22 @@ export async function lotesParaLinea(
     }
   }
 
+  /*
+   * Isaac (01/12): con «Incluir SKU equivalentes» marcado salía «No hay ni un
+   * kilo disponible de este producto» encima de un pallet equivalente libre.
+   * Ahora se dice que de lo pedido no hay y cuánto hay en equivalentes, abajo.
+   */
+  const enEquivalentes = candidatos.filter((c) => c.equivalente).reduce((s, c) => s + c.disponible_kg, 0);
+  const pedidoTexto = `${sku?.codigo ?? ''} ${presentacion?.descripcion ?? ''}${congelaPedido ? ' ' + etiquetaClave(congelaPedido).toLowerCase() : ''}`.trim();
+  const kgTexto = (n: number) => n.toLocaleString('es-PE', { maximumFractionDigits: 0 });
   let aviso: string | null = null;
-  if (faltaKg > 0 && totalDisponible === 0) {
+  if (faltaKg > 0 && totalDisponible === 0 && enEquivalentes > 0) {
+    aviso = `No hay stock libre de lo pedido (${pedidoTexto}). En la lista están los SKU equivalentes: ` +
+      `${kgTexto(enEquivalentes)} kg. Cada uno indica qué producto y presentación es, y en qué se diferencia de lo pedido.`;
+  } else if (faltaKg > totalDisponible && enEquivalentes > 0) {
+    aviso = `Faltan ${kgTexto(faltaKg)} kg y de lo pedido (${pedidoTexto}) solo hay ${kgTexto(totalDisponible)} kg, que salen primero. ` +
+      `Debajo, ${kgTexto(enEquivalentes)} kg en SKU equivalentes, cada uno con su producto y presentación.`;
+  } else if (faltaKg > 0 && totalDisponible === 0) {
     aviso = enOtras
       ? `No hay stock libre en ${presentacion?.descripcion ?? 'esta presentación'}.${enOtras}`
       : 'No hay ni un kilo disponible de este producto. Revise si hay reservas vencidas que se ' +

@@ -282,6 +282,12 @@ tr[data-abierta="si"] > td:first-child { box-shadow: inset 3px 0 0 var(--acento)
 
 .reservar-mensaje { margin-block-start: .5rem; }
 
+/* Qué producto es un SKU equivalente y en qué se diferencia de lo pedido (Isaac 01/12). */
+.reservar-equivalente-detalle { display: flex; flex-direction: column; gap: .05rem; margin-block-start: .25rem; line-height: 1.35; white-space: normal; }
+.reservar-equivalente-detalle b { font-weight: 600; }
+.reservar-equivalente-detalle span { color: var(--tinta-2); }
+.reservar-equivalente-detalle .reservar-diferencia { color: var(--atencion); font-size: .7rem; }
+
 /* La barra de lo marcado, fija abajo mientras se baja por una lista larga de pallets (Isaac 01/12). */
 .reservar-flotante {
   position: fixed; bottom: 0; z-index: 40;

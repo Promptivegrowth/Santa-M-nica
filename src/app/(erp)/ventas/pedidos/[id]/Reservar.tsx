@@ -335,7 +335,7 @@ export function FilaCobertura({
             {opciones && (
               <div className="reservar">
                 <div className="reservar-cab">
-                  <strong>{opciones.producto || producto}</strong>
+                  <strong>{producto || opciones.producto}</strong>
                   <span>
                     Pedidas {cifra(opciones.pedidoKg / 1000, 2)} TM ·{' '}
                     {opciones.faltaKg > 0
@@ -444,8 +444,15 @@ export function FilaCobertura({
                                 </td>
                                 <td className="mono">{l.codigo_pallet}</td>
                                 <td style={{ fontSize: '.74rem' }}>
-                                  {l.sku}
-                                  {l.equivalente && <> <span className="pill pill-atencion">Equivalente</span></>}
+                                  {/* Isaac (01/12): de qué producto es el equivalente y en qué se diferencia de lo pedido. */}
+                                  {l.equivalente ? <span className="pill pill-atencion">Equivalente</span> : l.sku}
+                                  {l.equivalente && (
+                                    <span className="reservar-equivalente-detalle" data-celda="equivalente">
+                                      <b>{l.producto_detalle}</b>
+                                      <span>{l.presentacion_detalle}</span>
+                                      {l.diferencia && <span className="reservar-diferencia">{l.diferencia}</span>}
+                                    </span>
+                                  )}
                                 </td>
                                 <td style={{ fontSize: '.78rem' }}>{l.almacen}</td>
                                 <td className="num mono" style={{ fontSize: '.74rem' }}>
@@ -477,7 +484,7 @@ export function FilaCobertura({
                     <div className="reservar-campo">
                       <label htmlFor={`kg-${pedidoLineaId}`}>
                         Kilos a apartar del pallet <b className="mono">{elegido.codigo_pallet}</b>
-                        {elegido.equivalente && <> · <span className="pill pill-atencion">SKU equivalente: {elegido.sku}</span></>}
+                        {elegido.equivalente && <> · <span className="pill pill-atencion">SKU equivalente: {elegido.producto_detalle} · {elegido.presentacion_detalle}</span></>}
                       </label>
                       <input
                         id={`kg-${pedidoLineaId}`}
