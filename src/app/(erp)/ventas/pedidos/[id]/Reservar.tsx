@@ -87,6 +87,17 @@ export function FilaCobertura({
   /* 085 · Los pallets marcados para apartar juntos (clave lote-almacén). */
   const [marcados, setMarcados] = useState<Set<string>>(new Set());
   const clave = (l: LoteCandidato) => `${l.lote_id}-${l.almacen_id}`;
+  /*
+   * Dany (01/12): «poder seleccionar el almacén que sale el despacho». Se
+   * elige el lugar de salida (Santa Mónica junta sus cámaras; Freeko, Depsa…
+   * uno cada uno) y la lista, lo marcado y «Apartar de los N» quedan en ese.
+   */
+  const [lugar, setLugar] = useState('');
+  const lugares = [...new Map((opciones?.candidatos ?? []).map((l) => [l.lugar, 0])).keys()].map((nombre) => {
+    const de = (opciones?.candidatos ?? []).filter((l) => l.lugar === nombre);
+    return { nombre, pallets: de.length, kg: de.reduce((t, l) => t + l.disponible_kg, 0) };
+  });
+  const visibles = (opciones?.candidatos ?? []).filter((l) => !lugar || l.lugar === lugar);
   function marcar(l: LoteCandidato, si: boolean) {
     setMarcados((previo) => {
       const nuevo = new Set(previo);
@@ -113,7 +124,7 @@ export function FilaCobertura({
   const ultimo = useRef<{ left: number; width: number; bottom: number; alto: number } | null>(null);
   /* bottom: al llegar al final de la lista la barra se queda pegada a ella (como un sticky) y no tapa lo que sigue. */
   const [flotante, setFlotante] = useState<{ left: number; width: number; bottom: number; alto: number } | null>(null);
-  const hayLista = !!opciones && opciones.candidatos.length > 0;
+  const hayLista = !!opciones && visibles.length > 0;
   useEffect(() => {
     ultimo.current = null;
     if (!hayLista) return;
@@ -176,7 +187,7 @@ export function FilaCobertura({
   function apartarMarcados() {
     if (!opciones) return;
     setAviso(null);
-    const elegidos = opciones.candidatos
+    const elegidos = visibles
       .filter((l) => marcados.has(clave(l)))
       .map((l) => ({ lote_id: l.lote_id, almacen_id: l.almacen_id }));
     iniciarGuardado(async () => {
@@ -212,7 +223,7 @@ export function FilaCobertura({
   function apartarTodo() {
     setAviso(null);
     iniciarGuardado(async () => {
-      const r = await accionSegura(() => apartarTodoDisponible(pedidoLineaId));
+      const r = await accionSegura(() => apartarTodoDisponible(pedidoLineaId, lugar || undefined));
       if ('sinConexion' in r) { setAviso({ tipo: 'mal', texto: r.mensaje }); return; }
       setAviso({
         tipo: r.apartados > 0 ? 'ok' : 'mal',
@@ -257,7 +268,7 @@ export function FilaCobertura({
   /** La barra de lo marcado: arriba de la lista, o fija abajo (flota) al bajar por la lista. */
   function barraMarcados(flota: boolean) {
     if (!opciones) return null;
-    const lista = opciones.candidatos.filter((l) => marcados.has(clave(l)));
+    const lista = visibles.filter((l) => marcados.has(clave(l)));
     const suma = lista.reduce((s, l) => s + l.disponible_kg, 0);
     const cubre = Math.min(suma, opciones.faltaKg);
     const eq = lista.filter((l) => l.equivalente).length;
@@ -361,7 +372,27 @@ export function FilaCobertura({
                   </p>
                 )}
 
-                {opciones.candidatos.length === 0 ? (
+                {lugares.length > 1 && (
+                  <label className="form-campo reservar-lugar" data-campo="almacen-salida">
+                    <span>Almacén de salida</span>
+                    <select className="campo" name="almacen_salida" value={lugar} disabled={guardando}
+                            onChange={(e) => { setLugar(e.target.value); setMarcados(new Set()); setElegido(null); }}>
+                      <option value="">Todos los almacenes ({opciones.candidatos.length} pallets)</option>
+                      {lugares.map((x) => (
+                        <option key={x.nombre} value={x.nombre}>
+                          {x.nombre} · {x.pallets} pallet{x.pallets === 1 ? '' : 's'} · {cifra(x.kg / 1000, 2)} TM
+                        </option>
+                      ))}
+                    </select>
+                    <small>Solo se ven y se apartan pallets del almacén desde donde sale el despacho.</small>
+                  </label>
+                )}
+
+                {opciones.candidatos.length > 0 && visibles.length === 0 ? (
+                  <p className="reservar-vacio">
+                    No hay pallets disponibles de este producto en {lugar}. Elija otro almacén de salida o «Todos».
+                  </p>
+                ) : opciones.candidatos.length === 0 ? (
                   //  Si hay del mismo código en otra presentación, ya lo dice el aviso de arriba.
                   opciones.aviso?.includes('equivalentes') ? null : <p className="reservar-vacio">
                     No hay lotes de este producto con saldo disponible en ninguna bodega.
@@ -374,17 +405,17 @@ export function FilaCobertura({
                       <p className="reservar-pista">
                         Los lotes salen ordenados del <b>más antiguo al más nuevo</b>: lo que lleva
                         más tiempo en cámara es lo que conviene sacar primero.{' '}
-                        {opciones.candidatos.length > 1 && (
+                        {visibles.length > 1 && (
                           <>Una línea casi nunca se cubre con un solo pallet: se va tomando de varios.</>
                         )}
                       </p>
-                      {opciones.candidatos.length > 1 && (
+                      {visibles.length > 1 && (
                         <button type="button" className="btn btn-primario btn-chico"
                                 onClick={apartarTodo} disabled={guardando}>
                           <Icono nombre="reservas" tamano={14} />
                           {guardando
                             ? 'Apartando…'
-                            : `Apartar de los ${opciones.candidatos.length} pallets`}
+                            : `Apartar de los ${visibles.length} pallets${lugar ? ` de ${lugar}` : ''}`}
                         </button>
                       )}
                     </div>
@@ -415,9 +446,9 @@ export function FilaCobertura({
                             <th style={{ width: '1.8rem' }}>
                               {/* 085 · Marcar o desmarcar todos los de la tabla. */}
                               <input type="checkbox" name="marcar_todos" aria-label="Marcar todos los pallets"
-                                     checked={opciones.candidatos.length > 0 && opciones.candidatos.every((l) => marcados.has(clave(l)))}
+                                     checked={visibles.length > 0 && visibles.every((l) => marcados.has(clave(l)))}
                                      disabled={guardando || opciones.faltaKg <= 0}
-                                     onChange={(e) => setMarcados(e.target.checked ? new Set(opciones.candidatos.map(clave)) : new Set())} />
+                                     onChange={(e) => setMarcados(e.target.checked ? new Set(visibles.map(clave)) : new Set())} />
                             </th>
                             <th>Pallet</th>
                             <th>SKU</th>
@@ -429,7 +460,7 @@ export function FilaCobertura({
                           </tr>
                         </thead>
                         <tbody>
-                          {opciones.candidatos.map((l) => {
+                          {visibles.map((l) => {
                             const elegidoAqui =
                               elegido?.lote_id === l.lote_id && elegido?.almacen_id === l.almacen_id;
                             return (

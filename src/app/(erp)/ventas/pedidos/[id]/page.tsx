@@ -34,7 +34,9 @@ import { BotonesDocumento } from '@/components/ui/BotonesDocumento';
 import { EsqueletoKpi, EsqueletoPestanas, EsqueletoFicha } from '@/components/ui/Esqueleto';
 import { tm, num, fecha, dinero, pct, etiquetaEstado } from '@/lib/formato';
 import { veCostos, puedeVender, rolPuedeVerRuta, type Rol } from '@/lib/navegacion';
-import { puedeFijarRestriccionPeso, puedeApartarStock, nombreRol, listaDeRoles } from '@/lib/permisosVentas';
+import { puedeFijarRestriccionPeso, puedeApartarStock, motivoNoLiberar, nombreRol, listaDeRoles } from '@/lib/permisosVentas';
+import { BotonLiberar } from '@/app/(erp)/almacenes/reservas/Liberar';
+import { LiberarApartado } from './LiberarApartado';
 import { PUEDEN_FACTURAR, motivoNoFacturarCiclo } from '@/lib/permisosFinanzas';
 import { DocumentosApagados, puedeDescargarDocumentos } from '../../DocumentosApagados';
 import { RestriccionPeso } from './RestriccionPeso';
@@ -294,7 +296,7 @@ async function CuerpoPedido({
       .eq('pedido_id', pedidoId).order('orden'),
     supabase
       .from('reservas')
-      .select('id, pedido_linea_id, bultos, peso_neto_kg, estado, vence_el, creado_en, motivo_liberacion, observaciones, sku_solicitado_id, sku_reservado_id, reservado:sku_presentaciones!reservas_sku_reservado_id_fkey(skus(codigo), presentaciones(descripcion)), solicitado:sku_presentaciones!reservas_sku_solicitado_id_fkey(skus(codigo), presentaciones(descripcion)), lotes(codigo_pallet, fecha_produccion), almacenes(nombre), pedido_lineas!inner(pedido_id)')
+      .select('id, pedido_linea_id, bultos, peso_neto_kg, estado, vence_el, creado_en, creado_por, motivo_liberacion, observaciones, sku_solicitado_id, sku_reservado_id, reservado:sku_presentaciones!reservas_sku_reservado_id_fkey(skus(codigo), presentaciones(descripcion)), solicitado:sku_presentaciones!reservas_sku_solicitado_id_fkey(skus(codigo), presentaciones(descripcion)), lotes(codigo_pallet, fecha_produccion), almacenes(nombre), pedido_lineas!inner(pedido_id)')
       .eq('pedido_lineas.pedido_id', pedidoId).order('creado_en', { ascending: false }),
     supabase
       .from('embarque_pedidos')
@@ -801,6 +803,21 @@ async function CuerpoPedido({
       {/* ══════ RESERVAS ══════ */}
       {pestana === 'reservas' && (
         <Panel titulo={`${(reservas ?? []).length} reservas registradas`}>
+          {puedeReservar && (() => {
+            //  Lo que esta persona puede soltar de una vez: activas y suyas (o todas si es Gerencia u Operaciones).
+            const sueltas = (reservas ?? []).filter((r) => r.estado === 'activa' &&
+              !motivoNoLiberar(usuario?.rol, usuario?.id, (r.creado_por as string | null) ?? null));
+            const activas = (reservas ?? []).filter((r) => r.estado === 'activa');
+            if (!activas.length) return null;
+            return (
+              <LiberarApartado
+                pedidoId={pedidoId}
+                activas={sueltas.length}
+                tm={tm(sueltas.reduce((t, r) => t + Number(r.peso_neto_kg ?? 0), 0))}
+                bloqueo={sueltas.length ? null : 'Lo apartado de este pedido lo apartó otra persona: solo Gerencia u Operaciones pueden liberarlo.'}
+              />
+            );
+          })()}
           {(reservas ?? []).length === 0 ? (
             <Vacio titulo="Sin reservas" mensaje="Este pedido todavía no tiene producto apartado." />
           ) : (
@@ -810,7 +827,7 @@ async function CuerpoPedido({
                   <tr>
                     <th>Estado</th><th>Lote</th><th>SKU apartado</th><th>Almacén</th>
                     <th className="num">Bultos</th><th className="num">Peso</th>
-                    <th className="num">Vence</th><th>Observación</th>
+                    <th className="num">Vence</th><th>Observación</th><th></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -848,6 +865,16 @@ async function CuerpoPedido({
                         <td className="num">{r.vence_el ? fecha(r.vence_el as string) : '—'}</td>
                         <td style={{ fontSize: '.76rem', color: 'var(--tinta-3)' }}>
                           {(r.motivo_liberacion as string) ?? '—'}
+                        </td>
+                        {/* Dany (01/12): descomprometer desde el propio pedido, reserva por reserva. */}
+                        <td>
+                          {(est === 'activa' || est === 'en_preparacion') && puedeReservar && (
+                            <BotonLiberar
+                              reservaId={r.id as number}
+                              etiqueta={`${tm(Number(r.peso_neto_kg))} TM de ${campo(r.lotes, 'codigo_pallet')}`}
+                              bloqueo={motivoNoLiberar(usuario?.rol, usuario?.id, (r.creado_por as string | null) ?? null)}
+                            />
+                          )}
                         </td>
                       </tr>
                     );

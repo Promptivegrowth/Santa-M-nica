@@ -282,6 +282,10 @@ tr[data-abierta="si"] > td:first-child { box-shadow: inset 3px 0 0 var(--acento)
 
 .reservar-mensaje { margin-block-start: .5rem; }
 
+/* Almacén de salida al apartar (Dany 01/12). */
+.reservar-lugar { max-width: 30rem; margin-block: .5rem; }
+.reservar-lugar small { color: var(--tinta-3); font-size: .72rem; }
+
 /* Qué producto es un SKU equivalente y en qué se diferencia de lo pedido (Isaac 01/12). */
 .reservar-equivalente-detalle { display: flex; flex-direction: column; gap: .05rem; margin-block-start: .25rem; line-height: 1.35; white-space: normal; }
 .reservar-equivalente-detalle b { font-weight: 600; }

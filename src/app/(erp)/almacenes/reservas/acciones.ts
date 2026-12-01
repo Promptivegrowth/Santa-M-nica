@@ -24,6 +24,7 @@ import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servi
 import { traerTodo } from '@/lib/traerTodo';
 import { etiquetaClave } from '@/lib/etiquetas';
 import { equivalentesDeclarados } from '@/lib/equivalentesSku';
+import { lugarDe } from '@/lib/bodegasSalida';
 import {
   ROLES_APARTAN_STOCK, ROLES_LIBERAN_CUALQUIER_RESERVA, puedeApartarStock, motivoNoLiberar,
   nombreRol, listaDeRoles,
@@ -104,6 +105,75 @@ export async function liberarReserva(reservaId: number, motivo: string): Promise
   revalidatePath('/panel');
 
   return { ok: true, mensaje: 'Reserva liberada. El stock ya figura como disponible.' };
+}
+
+/**
+ * «Descomprometer» una proforma (Dany, 01/12): suelta de una vez lo apartado
+ * para el pedido sin cancelarlo, para volver a apartar desde otro almacén o
+ * dejar el stock libre. Es reserva_liberar() reserva por reserva, con la misma
+ * regla: lo ajeno solo lo sueltan Gerencia u Operaciones; eso se salta y se
+ * dice. Lo que ya está cargado en un contenedor (en preparación) no se toca:
+ * primero se quita del packing.
+ */
+export async function liberarApartadoDelPedido(pedidoId: number, motivo: string): Promise<Resultado> {
+  const usuario = await obtenerUsuarioActual();
+  if (!usuario) return { ok: false, mensaje: 'Su sesión expiró. Vuelva a entrar.' };
+  if (!puedeApartarStock(usuario.rol)) {
+    return { ok: false, mensaje: `${nombreRol(usuario.rol)} no libera reservas: lo hacen ${listaDeRoles(ROLES_APARTAN_STOCK)}.` };
+  }
+  const limpio = motivo.trim();
+  if (limpio.length < 5) return { ok: false, mensaje: 'Explique por qué se libera, con al menos 5 caracteres.' };
+  if (limpio.length > 300) return { ok: false, mensaje: 'El motivo no puede superar los 300 caracteres.' };
+
+  const supabase = await crearClienteServidor();
+  const { data: filas } = await supabase
+    .from('reservas')
+    .select('id, creado_por, estado, peso_neto_kg, pedido_lineas!inner(pedido_id)')
+    .eq('pedido_lineas.pedido_id', pedidoId)
+    .in('estado', ['activa', 'en_preparacion']);
+  const vivas = filas ?? [];
+  const activas = vivas.filter((r) => r.estado === 'activa');
+  const enPreparacion = vivas.length - activas.length;
+  const propias = activas.filter((r) => !motivoNoLiberar(usuario.rol, usuario.id, r.creado_por as string | null));
+  const ajenas = activas.length - propias.length;
+
+  if (!activas.length) {
+    return {
+      ok: false,
+      mensaje: enPreparacion
+        ? `Lo apartado de este pedido ya está cargado en un contenedor (${enPreparacion} reserva${enPreparacion === 1 ? '' : 's'}): primero quítelo del packing.`
+        : 'Este pedido no tiene stock apartado.',
+    };
+  }
+  if (!propias.length) {
+    return { ok: false, mensaje: 'Todo lo apartado de este pedido lo apartó otra persona: solo Gerencia u Operaciones pueden liberarlo.' };
+  }
+
+  let liberadas = 0;
+  let kg = 0;
+  const fallos: string[] = [];
+  for (const r of propias) {
+    const { error } = await supabase.rpc('reserva_liberar', { p_reserva_id: r.id, p_motivo: limpio });
+    if (error) { fallos.push(motivoDeLaBase(error, 'liberar una reserva')); continue; }
+    liberadas += 1;
+    kg += Number(r.peso_neto_kg ?? 0);
+  }
+
+  for (const ruta of ['/almacenes/reservas', '/almacenes/existencias', '/ventas/disponibilidad', '/panel']) revalidatePath(ruta);
+  revalidatePath(`/ventas/pedidos/${pedidoId}`);
+
+  const tmTexto = (kg / 1000).toLocaleString('es-PE', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+  const notas = [
+    ajenas ? `${ajenas} apartada${ajenas === 1 ? '' : 's'} por otra persona quedan (las liberan Gerencia u Operaciones)` : '',
+    enPreparacion ? `${enPreparacion} ya cargada${enPreparacion === 1 ? '' : 's'} en un contenedor quedan (primero se quitan del packing)` : '',
+    fallos.length ? `${fallos.length} no se pudo liberar: ${fallos[0]}` : '',
+  ].filter(Boolean);
+  if (!liberadas) return { ok: false, mensaje: notas.join('. ') + '.' };
+  return {
+    ok: true,
+    mensaje: `Liberadas ${liberadas} reserva${liberadas === 1 ? '' : 's'} (${tmTexto} TM): ese stock ya está disponible.` +
+      (notas.length ? ' ' + notas.join('. ') + '.' : ''),
+  };
 }
 
 /**
@@ -430,6 +500,8 @@ export type LoteCandidato = {
   almacen_id: number;
   codigo_pallet: string;
   almacen: string;
+  /** Lugar de salida (Dany 01/12): «Santa Mónica» junta sus cámaras; Freeko, Depsa… uno cada una. */
+  lugar: string;
   fecha_produccion: string;
   meses: number;
   disponible_kg: number;
@@ -567,10 +639,11 @@ export async function lotesParaLinea(
 
   const ids = [...new Set((lotes ?? []).map((l) => l.almacen_id as number))];
   const { data: almacenes } = ids.length
-    ? await supabase.from('almacenes').select('id, nombre').in('id', ids)
-    : { data: [] as { id: number; nombre: string }[] };
+    ? await supabase.from('almacenes').select('id, nombre, operador').in('id', ids)
+    : { data: [] as { id: number; nombre: string; operador: string | null }[] };
 
   const nombreAlmacen = new Map((almacenes ?? []).map((a) => [a.id as number, a.nombre as string]));
+  const lugarAlmacen = new Map((almacenes ?? []).map((a) => [a.id as number, lugarDe({ nombre: a.nombre as string, operador: a.operador as string | null })]));
 
   const candidatos: LoteCandidato[] = (lotes ?? []).map((l) => {
     const spId = Number(l.sku_presentacion_id);
@@ -579,6 +652,7 @@ export async function lotesParaLinea(
       almacen_id: l.almacen_id as number,
       codigo_pallet: l.codigo_pallet as string,
       almacen: nombreAlmacen.get(l.almacen_id as number) ?? '—',
+      lugar: lugarAlmacen.get(l.almacen_id as number) ?? '—',
       fecha_produccion: String(l.fecha_produccion),
       meses: Number(l.meses_almacenado ?? 0),
       disponible_kg: Number(l.disponible_kg),
@@ -695,8 +769,10 @@ export type ResultadoLote = {
   fallos: string[];
 };
 
-export async function apartarTodoDisponible(pedidoLineaId: number): Promise<ResultadoLote> {
+export async function apartarTodoDisponible(pedidoLineaId: number, lugar?: string): Promise<ResultadoLote> {
   const opciones = await lotesParaLinea(pedidoLineaId);
+  //  Dany (01/12): si se eligió el almacén de salida, solo se aparta de ese.
+  if (lugar) opciones.candidatos = opciones.candidatos.filter((c) => c.lugar === lugar);
 
   if (opciones.faltaKg <= 0) {
     return {
