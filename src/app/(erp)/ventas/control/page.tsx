@@ -301,9 +301,8 @@ export default async function PaginaControl(props: PageProps<'/ventas/control'>)
         <Kpi etiqueta="Pedidos por atender" valor={num(grupos.por_atender.length)}
              nota={`${num(abiertos.reduce((t, p) => t + Number(p.tm_pendientes), 0), 1)} TM pendientes`}
              href={enlace('por_atender')} />
-        <Kpi etiqueta="Pedidos completos" valor={num(completos.length)} tono="ok"
-             nota={hasta ? `Hasta la semana ${numeroSemana(new Date(hasta + 'T00:00:00Z'))}` : 'Atendidos totalmente'}
-             href={enlace('completos') + (hasta ? `&hasta=${hasta}` : '')} />
+        {/* «Pedidos completos» se retiró (Oliver, 03/12). La vista sigue
+            entrando con ?vista=completos. */}
         <Kpi etiqueta="Pedidos pendientes" valor={num(grupos.pendientes.length)} tono="atencion"
              nota={`${num(tmListas, 1)} TM listas para despachar`}
              href={enlace('pendientes')} />

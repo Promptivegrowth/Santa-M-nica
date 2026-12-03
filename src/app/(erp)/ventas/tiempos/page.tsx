@@ -247,13 +247,7 @@ export default async function PaginaTiempos(props: PageProps<'/ventas/tiempos'>)
           nota={total.n ? `promedio de ${num(total.n)} pedidos despachados` : 'ningún pedido despachado con estos filtros'}
           href="#etapas"
         />
-        <Kpi
-          etiqueta="El pedido normal"
-          valor={total.mediana === null ? '—' : num(total.mediana, 0)}
-          sufijo="días"
-          nota="mediana: la mitad tarda menos que esto"
-          href="#etapas"
-        />
+        {/* «El pedido normal» (la mediana) se retiró (Oliver, 03/12). */}
         <Kpi
           etiqueta="Los más lentos"
           valor={total.p90 === null ? '—' : num(total.p90, 0)}

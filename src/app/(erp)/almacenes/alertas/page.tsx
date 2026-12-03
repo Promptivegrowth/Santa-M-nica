@@ -16,6 +16,10 @@
  *  Los dos cuadros vienen de vistas de la base (migración 055), que además
  *  generan un aviso resumen cada mañana. Esta pantalla es el detalle al que
  *  lleva ese aviso: qué pallets son, dónde están y por qué.
+ *
+ *  PRIORIDAD DE SALIDA (104, Oliver 03/12): «alertas del producto que tiene
+ *  más de 6 meses de fabricación en stock, para poder darle prioridad de
+ *  salida». Va primero, por producto.
  * ============================================================================
  */
 import Link from 'next/link';
@@ -51,6 +55,11 @@ type FilaVencer = {
   fisico_kg: number; fecha_vencimiento: string; dias_restantes: number;
   situacion: 'vencido' | 'por_vencer'; condicion: string | null;
 };
+type FilaPrioridad = {
+  sku_codigo: string; especie: string; familia: string | null; formato: string; corte: string | null;
+  pallets: number; fisico_kg: number; disponible_kg: number; fabricado_desde: string; meses_max: number;
+  umbral_meses: number;
+};
 type FilaCondicion = {
   lote_id: number; almacen_id: number; almacen: string; codigo_pallet: string; codigo_lote: string | null;
   sku_codigo: string; especie: string; formato: string; corte: string | null; familia: string | null;
@@ -75,7 +84,7 @@ export default async function PaginaAlertasStock(props: PageProps<'/almacenes/al
    * el total, no la página. Con traerTodo por si un día pasan de mil: la API
    * corta en silencio (ver src/lib/traerTodo.ts).
    */
-  const [vencer, condicion, { data: aviso }] = await Promise.all([
+  const [vencer, condicion, { data: aviso }, prioridadRes] = await Promise.all([
     traerTodo<FilaVencer>((d, h) =>
       supabase.from('v_stock_por_vencer').select('*')
         .order('dias_restantes', { ascending: true }).order('lote_id').range(d, h)),
@@ -83,7 +92,11 @@ export default async function PaginaAlertasStock(props: PageProps<'/almacenes/al
       supabase.from('v_stock_condicion').select('*')
         .order('fisico_kg', { ascending: false }).order('lote_id').range(d, h)),
     supabase.from('parametros').select('valor').eq('clave', 'vencimiento_aviso_dias').single(),
+    supabase.from('v_prioridad_salida').select('*').order('fisico_kg', { ascending: false }),
   ]);
+  /* Si la vista todavía no existe (104 sin aplicar), el cuadro no se pinta. */
+  const prioridad = prioridadRes.error ? null : ((prioridadRes.data ?? []) as FilaPrioridad[]);
+  const umbralPrioridad = Number(prioridad?.[0]?.umbral_meses ?? 6);
   const diasAviso = Number(aviso?.valor ?? 90);
 
   /* ---- Las tarjetas: siempre sobre el total, sin filtros ---- */
@@ -102,7 +115,8 @@ export default async function PaginaAlertasStock(props: PageProps<'/almacenes/al
       ORDEN_CONDICION.indexOf(a.condicion) - ORDEN_CONDICION.indexOf(b.condicion)
       || Number(b.fisico_kg) - Number(a.fisico_kg));
 
-  const familias = [...new Set([...vencer, ...condicion].map((f) => f.familia).filter(Boolean) as string[])].sort();
+  const filasPrioridad = (prioridad ?? []).filter(deFamilia);
+  const familias = [...new Set([...vencer, ...condicion, ...(prioridad ?? [])].map((f) => f.familia).filter(Boolean) as string[])].sort();
   const hayFiltros = Boolean(familia || venc || cond);
 
   return (
@@ -185,6 +199,66 @@ export default async function PaginaAlertasStock(props: PageProps<'/almacenes/al
           </div>
         )}
       </Panel>
+
+      {/* ============ PRIORIDAD DE SALIDA (104) ============ */}
+      {prioridad && (
+        <div id="prioridad-salida">
+          <Panel
+            titulo={`Prioridad de salida · ${num(filasPrioridad.length)} productos · ${tm(suma(filasPrioridad))} TM con más de ${umbralPrioridad} meses de fabricación`}
+            className="mb-espacio"
+          >
+            {filasPrioridad.length === 0 ? (
+              <Vacio titulo="Nada con prioridad" mensaje={`Ningún producto con estos filtros lleva más de ${umbralPrioridad} meses desde su fabricación.`} />
+            ) : (
+              <div className="tabla-envoltorio" style={{ border: 'none', borderRadius: 0 }}>
+                <table className="datos" data-cuadro="prioridad-salida">
+                  <thead>
+                    <tr>
+                      <th>Producto</th>
+                      <th>Familia</th>
+                      <th className="num">Pallets</th>
+                      <th className="num">Físico</th>
+                      <th className="num">Disponible</th>
+                      <th className="num">Fabricado desde</th>
+                      <th className="num">Meses</th>
+                      <th>Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filasPrioridad.map((f) => (
+                      <tr key={f.sku_codigo}>
+                        <td>
+                          <span className="mono" style={{ color: 'var(--tinta-3)' }}>{f.sku_codigo}</span>{' '}
+                          {f.especie} · {f.formato}
+                          {f.corte && (
+                            <><br /><span style={{ color: 'var(--tinta-3)', fontSize: '.74rem' }}>{f.corte}</span></>
+                          )}
+                        </td>
+                        <td>{f.familia ?? '—'}</td>
+                        <td className="num">{num(Number(f.pallets))}</td>
+                        <td className="num">{tm(f.fisico_kg)} TM</td>
+                        <td className="num"><strong style={{ color: Number(f.disponible_kg) > 0 ? 'var(--ok)' : 'var(--tinta-3)' }}>{tm(f.disponible_kg)} TM</strong></td>
+                        <td className="num">{fecha(f.fabricado_desde)}</td>
+                        <td className="num" style={{ fontWeight: 600, color: 'var(--atencion)' }}>{num(Number(f.meses_max), 1)}</td>
+                        <td>
+                          <Link href={`/almacenes/existencias/lotes?buscar=${encodeURIComponent(f.sku_codigo)}&orden=fifo`}
+                                className="btn btn-sutil btn-chico">Ver pallets</Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="pie-explicativo" style={{ padding: '.6rem 1rem .8rem' }}>
+              Productos con stock fabricado hace {umbralPrioridad} meses o más: conviene venderlos
+              primero. No incluye lo ya vencido, que está en el cuadro de abajo. Cada mañana sale un
+              aviso en Alertas mientras quede alguno. Los meses se cambian en Configuración
+              («Prioridad de salida»).
+            </p>
+          </Panel>
+        </div>
+      )}
 
       {/* ============ CUADRO 1 · PRÓXIMOS A VENCER ============ */}
       <div id="por-vencer">

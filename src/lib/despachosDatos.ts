@@ -62,6 +62,8 @@ export type Despacho = {
   hora_fin: string | null;
   embarque_id: number | null;
   embarque: string | null;
+  /** El día que Logística le puso al embarque en el planificador (Oliver, 03/12). */
+  fecha_programada: string | null;
   booking: string | null;
   naviera: string | null;
   tipo_despacho: string | null;
@@ -80,7 +82,7 @@ const CAMPOS =
   'id, numero, fecha_salida, observaciones, almacenes(nombre, operador), encargado:usuarios!despachos_encargado_id_fkey(nombre), ' +
   'packing_lists(id, codigo, contenedor, precinto, guia_remision, dam, turno, fecha_carga, hora_inicio, hora_fin, ' +
   'supervisor:usuarios!packing_lists_supervisor_id_fkey(nombre), ' +
-  'embarques(id, numero, booking, naviera, tipo_despacho, destinos(puerto, pais), transportistas(razon_social), vehiculos(placa), conductores(nombre)))';
+  'embarques(id, numero, fecha_programada, booking, naviera, tipo_despacho, destinos(puerto, pais), transportistas(razon_social), vehiculos(placa), conductores(nombre)))';
 
 /**
  * Los despachos, del más reciente al más antiguo. Con `ids`, solo esos; sin
@@ -156,6 +158,7 @@ export async function cargarDespachos(supabase: Cliente, opciones: { ids?: numbe
       hora_fin: (pk?.hora_fin as string) ?? null,
       embarque_id: emb?.id ? Number(emb.id) : null,
       embarque: (emb?.numero as string) ?? null,
+      fecha_programada: (emb?.fecha_programada as string) ?? null,
       booking: (emb?.booking as string) ?? null,
       naviera: (emb?.naviera as string) ?? null,
       tipo_despacho: (emb?.tipo_despacho as string) ?? null,

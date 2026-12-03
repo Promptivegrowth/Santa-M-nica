@@ -184,7 +184,7 @@ export default async function PaginaDisponibilidad(props: PageProps<'/ventas/dis
                               que se hacen desde esta pantalla: ¿qué lotes son? y
                               ¿quién tiene apartado lo que falta? */}
                           <AccionesLista
-                            ver={`/almacenes/existencias?buscar=${encodeURIComponent(String(f.sku_codigo))}`}
+                            ver={`/almacenes/existencias/lotes?buscar=${encodeURIComponent(String(f.sku_codigo))}`}
                             verTitulo="Ver los lotes de este producto"
                             extras={
                               Number(f.reservado_kg) > 0

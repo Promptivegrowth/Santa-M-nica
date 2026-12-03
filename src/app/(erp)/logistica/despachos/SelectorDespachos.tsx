@@ -128,7 +128,7 @@ export function SelectorDespachos({
             <tr>
               <th style={{ width: '2rem' }}></th>
               <th>Despacho</th><th>Proforma(s)</th><th>Embarque</th><th>Contenedor</th><th>Guía</th>
-              <th className="num">Ítems</th><th className="num">TM</th><th className="num">Salida</th><th>Acciones</th>
+              <th className="num">Ítems</th><th className="num">TM</th><th className="num">Fecha programada</th><th className="num">Salida</th><th>Acciones</th>
             </tr>
           </thead>
           <tbody>
@@ -165,6 +165,12 @@ export function SelectorDespachos({
                       </button>
                     </td>
                     <td className="num">{cifra(tmDespacho)}</td>
+                    {/* Oliver (03/12): la fecha programada del embarque, antes de la salida real. */}
+                    <td className="num" data-celda="programada">
+                      {d.fecha_programada
+                        ? new Date(d.fecha_programada + 'T12:00:00Z').toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' })
+                        : '—'}
+                    </td>
                     <td className="num">{fechaHora(d.fecha_salida)}</td>
                     <td>
                       <Link href={`/logistica/despachos/${d.id}`} className="accion-btn" title="Ver la ficha del despacho">
@@ -174,7 +180,7 @@ export function SelectorDespachos({
                   </tr>
                   {abierto && (
                     <tr className="fila-detalle-proforma" data-items={d.id}>
-                      <td colSpan={10}>
+                      <td colSpan={11}>
                         <table className="detalle-proforma">
                           <thead>
                             <tr><th></th><th>Pallet</th><th>SKU</th><th>Producto</th><th>Proforma</th><th className="num">Bultos</th><th className="num">TM</th></tr>

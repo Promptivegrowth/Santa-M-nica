@@ -321,10 +321,6 @@ export default async function PaginaPlanificador(props: PageProps<'/logistica/pl
     porDia.get(e.dia)!.push(e);
   }
 
-  const diasSobreTope = [...porDia.values()]
-    .filter((lista) => new Set(lista.map((e) => e.almacen)).size > topeSimultaneo).length;
-  const domingos = [...porDia.keys()]
-    .filter((d) => new Date(d + 'T12:00:00Z').getUTCDay() === 0).length;
   const tmMes = delMes.reduce((s, e) => s + e.tm, 0);
   const sinPacking = delMes.filter((e) => !e.cargaReal).length;
 
@@ -332,7 +328,7 @@ export default async function PaginaPlanificador(props: PageProps<'/logistica/pl
     <>
       <CabeceraPagina
         titulo="Planificador de embarques"
-        descripcion={`Agenda de salidas del mes. El tope de bodegas despachando a la vez está en ${topeSimultaneo}; despachar en domingo tiene un recargo de ${recargoDomingo} %. Pulse un día para ver su detalle.`}
+        descripcion="Agenda de salidas del mes. Pulse un día para ver su detalle."
       >
         {pestanas}
         <Link href="/logistica/embarques" className="btn btn-secundario">Ver lista completa</Link>
@@ -357,20 +353,8 @@ export default async function PaginaPlanificador(props: PageProps<'/logistica/pl
           }
           href="#calendario"
         />
-        <Kpi
-          etiqueta="Días sobre el tope simultáneo"
-          valor={num(diasSobreTope)}
-          tono={diasSobreTope > 0 ? 'atencion' : 'ok'}
-          nota={`Más de ${topeSimultaneo} bodegas a la vez`}
-          href="#calendario"
-        />
-        <Kpi
-          etiqueta="Salidas en domingo"
-          valor={num(domingos)}
-          tono={domingos > 0 ? 'atencion' : 'ok'}
-          nota={`Con recargo del ${recargoDomingo} %`}
-          href="#calendario"
-        />
+        {/* «Días sobre el tope simultáneo» y «Salidas en domingo» se retiraron
+            (Oliver, 03/12). */}
       </RejillaKpi>
 
       <Panel id="calendario">

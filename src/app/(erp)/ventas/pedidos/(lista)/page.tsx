@@ -16,7 +16,6 @@
  * ============================================================================
  */
 import Link from 'next/link';
-import { Fragment } from 'react';
 import type { Metadata } from 'next';
 import { crearClienteServidor, obtenerUsuarioActual } from '@/lib/supabase/servidor';
 import {
@@ -27,6 +26,7 @@ import { num, fecha, dinero, etiquetaEstado } from '@/lib/formato';
 import { veCostos, puedeVender, rolPuedeVerRuta, type Rol } from '@/lib/navegacion';
 import { AccionesLista } from '@/components/ui/Acciones';
 import { Icono } from '@/components/estructura/Icono';
+import { FilaDesplegable } from '@/components/ui/FilaDesplegable';
 import { uno } from '@/lib/relaciones';
 
 export const metadata: Metadata = { title: 'Pedidos' };
@@ -53,12 +53,14 @@ function desplazar(fechaISO: string, dias: number): string {
 /**
  * Las vistas guardadas que pedía la especificación.
  * Cada una es un filtro con nombre sobre la misma consulta.
+ *
+ * Oliver (03/12) pidió retirar «Por aprobar». El filtro sigue entendiendo
+ * ?vista=por_aprobar por si alguien lo tiene guardado.
  */
 const VISTAS = [
   { clave: '',             titulo: 'Todos' },
   { clave: 'hoy',          titulo: 'De hoy' },
   { clave: 'abiertos',     titulo: 'Abiertos' },
-  { clave: 'por_aprobar',  titulo: 'Por aprobar' },
   { clave: 'completos',    titulo: 'Completos' },
   { clave: 'incompletos',  titulo: 'Incompletos' },
   { clave: 'riesgo',       titulo: 'En riesgo' },
@@ -90,10 +92,11 @@ export default async function PaginaPedidos(props: PageProps<'/ventas/pedidos'>)
   const porCliente = q.agrupar === 'cliente';
   /*
    * EL DETALLE DE PRODUCTOS DE CADA PROFORMA (observaciones de octubre,
-   * punto 9): se ve por defecto, debajo de cada pedido. Se puede ocultar
-   * para recorrer la lista más rápido.
+   * punto 9). Oliver (03/12): la lista va plegada, «solo si doy clic para
+   * desplegar en el pedido, me aparezca este detalle». Cada pedido tiene su
+   * flecha; «Desplegar todos» los abre de una vez.
    */
-  const verProductos = q.productos !== 'no';
+  const verProductos = q.productos === 'si';
 
   /*
    * La fecha de hoy en el huso de LIMA, no en UTC.
@@ -267,8 +270,8 @@ export default async function PaginaPedidos(props: PageProps<'/ventas/pedidos'>)
     });
     detallePorPedido.set(id, lista);
   }
-  /* Columnas de la tabla, para que la fila del detalle las abarque todas. */
-  const columnasLista = 12 + (puedeVerCostos ? 1 : 0);
+  /* Columnas de la tabla (con la de la flecha), para que el detalle las abarque todas. */
+  const columnasLista = 13 + (puedeVerCostos ? 1 : 0);
 
   /**
    * Arma la dirección conservando lo que ya está puesto.
@@ -287,7 +290,7 @@ export default async function PaginaPedidos(props: PageProps<'/ventas/pedidos'>)
     if (hasta) p.set('hasta', hasta);
     if (orden) p.set('orden', orden);
     if (porCliente) p.set('agrupar', 'cliente');
-    if (!verProductos) p.set('productos', 'no');
+    if (verProductos) p.set('productos', 'si');
 
     // Lo que llega en `cambios` manda; una cadena vacía quita el parámetro.
     for (const [k, v] of Object.entries(cambios)) {
@@ -368,9 +371,6 @@ export default async function PaginaPedidos(props: PageProps<'/ventas/pedidos'>)
           href="#lista"
         />
         <Kpi etiqueta="Toneladas" valor={num(totales.tm, 1)} sufijo="TM" tono="marca" href="#lista" />
-        {puedeVerCostos && (
-          <Kpi etiqueta="Valor de la venta" valor={dinero(totales.venta, 'USD', 0)} tono="marca" href="#lista" />
-        )}
         <Kpi
           etiqueta="Necesitan decisión"
           valor={num(totales.enRiesgo)}
@@ -433,8 +433,8 @@ export default async function PaginaPedidos(props: PageProps<'/ventas/pedidos'>)
             {porCliente ? 'Ver pedido a pedido' : 'Acumulado por cliente'}
           </Link>
           {!porCliente && (
-            <Link href={enlaceVista(vista, { productos: verProductos ? 'no' : '' })} data-atajo="productos">
-              {verProductos ? 'Ocultar productos' : 'Ver productos de cada proforma'}
+            <Link href={enlaceVista(vista, { productos: verProductos ? '' : 'si' })} data-atajo="productos">
+              {verProductos ? 'Plegar todos' : 'Desplegar todos'}
             </Link>
           )}
           <Link href={enlaceVista(vista, {
@@ -518,6 +518,7 @@ export default async function PaginaPedidos(props: PageProps<'/ventas/pedidos'>)
               <table className="datos">
                 <thead>
                   <tr>
+                    <th aria-label="Desplegar"></th>
                     <th>Estado</th>
                     <th>Proforma</th>
                     <th>Cliente</th>
@@ -541,9 +542,8 @@ export default async function PaginaPedidos(props: PageProps<'/ventas/pedidos'>)
                     const avance = Number(p.avance_pct ?? 0);
                     const detalle = detallePorPedido.get(p.id as number) ?? [];
                     const monedaPedido = (p.moneda as 'USD' | 'PEN') ?? 'USD';
-                    return (
-                      <Fragment key={p.id as number}>
-                      <tr data-pedido={p.id as number}>
+                    const celdas = (
+                      <>
                         <td><Semaforo estado={p.semaforo as never} /></td>
                         <td>
                           <Link href={`/ventas/pedidos/${p.id}`} className="enlace-dato">
@@ -657,16 +657,27 @@ export default async function PaginaPedidos(props: PageProps<'/ventas/pedidos'>)
                             }
                           />
                         </td>
-                      </tr>
-                      {/*
-                        TODOS LOS PRODUCTOS DE LA PROFORMA (octubre, punto 9):
-                        SKU, descripción, cantidad, precio unitario y subtotal,
-                        y el subtotal de la proforma. Los importes, solo para
-                        quien ve importes (como la columna «Venta US$»).
-                      */}
-                      {verProductos && detalle.length > 0 && (
-                        <tr className="fila-detalle-proforma" data-detalle={p.id as number}>
-                          <td colSpan={columnasLista}>
+                      </>
+                    );
+                    /*
+                      TODOS LOS PRODUCTOS DE LA PROFORMA (octubre, punto 9):
+                      SKU, descripción, cantidad, precio unitario y subtotal,
+                      y el subtotal de la proforma. Los importes, solo para
+                      quien ve importes (como la columna «Venta US$»).
+                    */
+                    if (detalle.length === 0) {
+                      return <tr key={p.id as number} data-pedido={p.id as number}><td></td>{celdas}</tr>;
+                    }
+                    return (
+                      <FilaDesplegable
+                        key={p.id as number}
+                        celdas={celdas}
+                        columnas={columnasLista}
+                        abierta={verProductos}
+                        etiqueta={`Ver los productos de ${p.numero_proforma as string}`}
+                        datosFila={{ 'data-pedido': p.id as number }}
+                        datosDetalle={{ 'data-detalle': p.id as number }}
+                        detalle={
                             <table className="detalle-proforma">
                               <thead>
                                 <tr>
@@ -704,10 +715,8 @@ export default async function PaginaPedidos(props: PageProps<'/ventas/pedidos'>)
                                 </tr>
                               </tfoot>
                             </table>
-                          </td>
-                        </tr>
-                      )}
-                      </Fragment>
+                        }
+                      />
                     );
                   })}
                 </tbody>

@@ -214,7 +214,7 @@ export default async function PaginaExistenciasPorAlmacen(props: PageProps<'/alm
       <CabeceraPagina
         titulo="Existencias por almacén"
         descripcion="Cuánto hay en cada almacén, cuánto está comprometido con pedidos y cuánto queda libre, por especie, producto, corte y presentación."
-        volver={{ href: '/almacenes/existencias', texto: 'Existencias por lote' }}
+        volver={{ href: '/almacenes/existencias', texto: 'Existencias' }}
       />
 
       <Panel titulo={tituloAlmacen} className="mb-espacio">
