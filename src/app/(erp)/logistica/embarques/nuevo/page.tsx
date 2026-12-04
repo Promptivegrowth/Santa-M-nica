@@ -9,6 +9,7 @@ import { CabeceraPagina, Panel } from '@/components/ui/Pagina';
 import { FormularioEmbarque } from './FormularioEmbarque';
 import { pedidosParaEmbarcar } from '../acciones';
 import { armarSalidas } from '@/lib/bodegasSalida';
+import { puedeVender, type Rol } from '@/lib/navegacion';
 import { PUEDEN_EMBARQUES, PUEDEN_CONSOLIDAR, mensajeNoPuede, rolPuede } from '@/lib/permisosLogistica';
 
 export const metadata: Metadata = { title: 'Nuevo embarque' };
@@ -67,6 +68,7 @@ export default async function PaginaNuevoEmbarque() {
           pedidos={pedidos}
           hoy={hoy}
           plPropuesto={(plPropuesto as string | null) ?? null}
+          puedeAgregarDestino={puedeVender((usuario?.rol ?? 'consulta') as Rol)}
           sugerenciasOperador={[...new Set((operadores ?? []).map((o) => String(o.operador_logistico ?? '').trim()).filter(Boolean))].sort()}
           noPuedeTrasladar={rolPuede(usuario?.rol, PUEDEN_CONSOLIDAR)
             ? null

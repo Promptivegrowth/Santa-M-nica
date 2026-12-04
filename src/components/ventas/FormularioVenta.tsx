@@ -47,6 +47,10 @@ import { problemaNumeroProforma } from '@/lib/numeroProforma';
 import { CampoNumeroProforma } from './CampoNumeroProforma';
 //  085 · «Otro destino…»: destinos que no están en la lista (punto 12 de «Observaciones ERP 4»).
 import { CampoDestino } from './CampoDestino';
+import {
+  CAMPOS_FILTRO, FILTROS_VACIOS, TITULO_FILTRO, buscarProductos, contarProductos, hayFiltros as hayFiltrosProducto,
+  opcionesDeFiltro, palabrasDe, type CampoFiltro, type FiltrosProducto,
+} from '@/lib/filtrosProducto';
 import type { ContactoDocumento } from '@/lib/contactoDocumento';
 import type { TipoCambioSunat } from '@/lib/tipoCambioSunat';
 import {
@@ -167,17 +171,13 @@ export type DatosEdicion = {
  * por qué salió cada uno. Con la coincidencia en negrita se ve de un vistazo.
  */
 function resaltar(texto: string, busca: string): React.ReactNode {
-  const q = busca.trim();
-  if (q.length < 2) return texto;
-  const i = texto.toLowerCase().indexOf(q.toLowerCase());
-  if (i < 0) return texto;
-  return (
-    <>
-      {texto.slice(0, i)}
-      <mark className="form-res-marca">{texto.slice(i, i + q.length)}</mark>
-      {texto.slice(i + q.length)}
-    </>
-  );
+  //  Palabra por palabra, como busca el buscador (Isaac 03/12).
+  const palabras = palabrasDe(busca).filter((p) => p.length >= 2);
+  if (!palabras.length) return texto;
+  const escapar = (p: string) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const partes = texto.split(new RegExp(`(${palabras.map(escapar).join('|')})`, 'gi'));
+  if (partes.length === 1) return texto;
+  return partes.map((p, i) => (i % 2 === 1 ? <mark key={i} className="form-res-marca">{p}</mark> : p));
 }
 
 const nuevaClave = () => Math.random().toString(36).slice(2, 9);
@@ -277,7 +277,7 @@ export function FormularioVenta({
   sacosAlternativos?: boolean;
   clientes: (Opcion & { pais: string; moneda: string; bloqueado: boolean; forma_pago?: FormaPago | null; adelanto_pct?: number | null; vendedor_id?: number | null })[];
   vendedores: Opcion[];
-  destinos: (Opcion & { pais: string })[];
+  destinos: (Opcion & { pais: string; activo?: boolean })[];
   listas: (Opcion & { moneda: string; incoterm: string })[];
   unidades: Unidad[];
   contactos: Contacto[];
@@ -448,6 +448,11 @@ export function FormularioVenta({
     }))
   );
   const [busqueda, setBusqueda] = useState('');
+  /* Filtros del buscador (Isaac 03/12): se quedan puestos al agregar, para
+     sumar varios productos de la misma especie sin volver a elegirla. */
+  const [filtros, setFiltros] = useState<FiltrosProducto>(FILTROS_VACIOS);
+  const [soloStock, setSoloStock] = useState(false);
+  const idFiltros = useId();
   const [mensaje, setMensaje] = useState<{ ok: boolean; texto: string } | null>(null);
 
   /* ----------------------------------------------------------------------
@@ -461,6 +466,19 @@ export function FormularioVenta({
   const [abierto, setAbierto] = useState(false);
   const idResultados = useId();
   const cajaBusqueda = useRef<HTMLInputElement>(null);
+  /*
+   * Se cierra con un respiro para que el clic en un resultado llegue antes.
+   * Con los filtros hay varias casillas: pasar de una a otra (o al buscador)
+   * anula ese cierre pendiente, o la lista se cerraría bajo el cursor.
+   */
+  const cierrePendiente = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function abrirLista() {
+    if (cierrePendiente.current) clearTimeout(cierrePendiente.current);
+    setAbierto(true);
+  }
+  function cerrarLista() {
+    cierrePendiente.current = setTimeout(() => setAbierto(false), 150);
+  }
 
   /*
    * Detalle en vivo de lo que se está viendo. El catálogo local trae el stock
@@ -515,29 +533,40 @@ export function FormularioVenta({
   }
 
   /* ---- Buscador de productos: filtra en el navegador, sin esperas ---- */
-  const resultados = useMemo(() => {
-    const q = busqueda.trim().toLowerCase();
-    if (q.length < 2) return [];
-    return unidades
-      /*
-       * Se busca sobre TODO lo que identifica al producto, porque cada área lo
-       * nombra distinto: comercial dice «anillas», almacén dice «PLACAS20 KG»
-       * y producción dice «IQF». Cualquiera de las tres tiene que encontrarlo.
-       */
-      .filter((u) =>
-        `${u.sku} ${u.especie} ${u.formato} ${u.corte} ${u.presentacion} ${u.congelamiento}`
-          .toLowerCase()
-          .includes(q)
-      )
-      .slice(0, 12);
-  }, [busqueda, unidades]);
+  /*
+   * Se busca sobre TODO lo que identifica al producto, porque cada área lo
+   * nombra distinto: comercial dice «anillas», almacén dice «PLACAS20 KG»
+   * y producción dice «IQF». Cualquiera de las tres tiene que encontrarlo.
+   * Palabra por palabra y con los filtros de arriba (lib/filtrosProducto).
+   */
+  const conFiltros = hayFiltrosProducto(filtros, soloStock);
+  const resultados = useMemo(
+    () => buscarProductos(unidades, busqueda, filtros, soloStock, conFiltros ? 25 : 12),
+    [busqueda, unidades, filtros, soloStock, conFiltros],
+  );
+  const totalResultados = useMemo(
+    () => (conFiltros ? contarProductos(unidades, busqueda, filtros, soloStock) : resultados.length),
+    [conFiltros, unidades, busqueda, filtros, soloStock, resultados.length],
+  );
+  /** Lo que ofrece cada casilla, según lo elegido en las demás. */
+  const opcionesFiltro = useMemo(
+    () => Object.fromEntries(CAMPOS_FILTRO.map((k) => [k, opcionesDeFiltro(unidades, filtros, k, soloStock)])) as Record<CampoFiltro, string[]>,
+    [unidades, filtros, soloStock],
+  );
+
+  function filtrar(k: CampoFiltro, v: string) {
+    setFiltros((f) => ({ ...f, [k]: v }));
+    setActivo(0);
+    abrirLista();
+  }
 
   /*
    * Se consulta el detalle en vivo de los resultados visibles, con un retardo
    * de un cuarto de segundo: mientras alguien escribe «anillas» no tiene
    * sentido preguntar por «a», «an», «ani»… Solo por lo que quedó al parar.
    */
-  const idsVisibles = resultados.map((r) => r.id).join(',');
+  //  El detalle en vivo, de los doce primeros: el servidor no resuelve más precios de una vez.
+  const idsVisibles = resultados.slice(0, 12).map((r) => r.id).join(',');
   useEffect(() => {
     if (!clienteId || !idsVisibles) return;
     let vigente = true;
@@ -924,7 +953,7 @@ export function FormularioVenta({
             destinos={listaDestinos}
             valor={destinoId}
             onChange={setDestinoId}
-            onAgregado={(d) => setListaDestinos((xs) => (xs.some((x) => x.id === d.id) ? xs : [...xs, d].sort((a, b) => a.nombre.localeCompare(b.nombre))))}
+            onAgregado={(d) => setListaDestinos((xs) => (xs.some((x) => x.id === d.id) ? xs.map((x) => (x.id === d.id ? { ...x, activo: true } : x)) : [...xs, d].sort((a, b) => a.nombre.localeCompare(b.nombre))))}
             disabled={guardando}
           />
 
@@ -1383,6 +1412,47 @@ export function FormularioVenta({
           anuncie cuántos resultados hay y cuál está marcado. Sin ellos, para
           quien no ve la pantalla esto no existe.
         */}
+        {/*
+          Filtros segmentables (Isaac 03/12): cada casilla se escribe o se elige
+          de su lista, y las listas se encadenan. Con uno puesto, los productos
+          salen sin escribir nada en el buscador.
+        */}
+        <div className="form-filtros-producto" data-bloque="filtros-producto">
+          {CAMPOS_FILTRO.map((k) => (
+            <label key={k} className="form-campo">
+              <span className="etiqueta">{TITULO_FILTRO[k]}</span>
+              <input
+                className="campo"
+                name={`filtro_${k}`}
+                list={`${idFiltros}-${k}`}
+                value={filtros[k]}
+                placeholder="Todos"
+                autoComplete="off"
+                disabled={!clienteId}
+                onChange={(e) => filtrar(k, e.target.value)}
+                onFocus={abrirLista}
+                onBlur={cerrarLista}
+              />
+              <datalist id={`${idFiltros}-${k}`}>
+                {opcionesFiltro[k].map((o) => <option key={o} value={o} />)}
+              </datalist>
+            </label>
+          ))}
+          <div className="form-filtros-acciones">
+            <label className="form-check">
+              <input type="checkbox" name="filtro_stock" checked={soloStock} disabled={!clienteId}
+                     onChange={(e) => { setSoloStock(e.target.checked); setActivo(0); abrirLista(); }} />
+              Solo con stock
+            </label>
+            {conFiltros && (
+              <button type="button" className="btn btn-sutil btn-chico" data-accion="limpiar-filtros"
+                      onClick={() => { setFiltros(FILTROS_VACIOS); setSoloStock(false); setActivo(0); }}>
+                Limpiar filtros
+              </button>
+            )}
+          </div>
+        </div>
+
         <div className="form-buscador">
           <Icono nombre="buscar" tamano={15} className="form-buscador-lupa" />
           <input
@@ -1398,21 +1468,28 @@ export function FormularioVenta({
             }
             placeholder={
               clienteId
-                ? 'Busque por SKU, especie, formato, corte o presentación…'
+                ? conFiltros
+                  ? 'Afine con más palabras, o elija de la lista de abajo…'
+                  : 'Busque por SKU, especie, formato, corte o presentación…'
                 : 'Elija primero el cliente'
             }
             value={busqueda}
             disabled={!clienteId}
             onChange={(e) => escribir(e.target.value)}
-            onFocus={() => setAbierto(true)}
+            onFocus={abrirLista}
             onKeyDown={teclear}
             // Se cierra con un respiro para que el clic en un resultado llegue
             // antes: si se cierra al instante, el botón desaparece bajo el dedo.
-            onBlur={() => setTimeout(() => setAbierto(false), 150)}
+            onBlur={cerrarLista}
           />
 
           {abierto && resultados.length > 0 && (
             <ul className="form-resultados" id={idResultados} role="listbox">
+              {totalResultados > resultados.length && (
+                <li className="form-res-vacio" data-aviso="mas-resultados">
+                  Se ven {resultados.length} de {totalResultados}. Escriba más o use otro filtro para acortar la lista.
+                </li>
+              )}
               {resultados.map((u, i) => {
                 const vivo = datoVivo(u.id);
                 // Mientras no llega la respuesta del servidor se muestra el
@@ -1488,11 +1565,13 @@ export function FormularioVenta({
             </ul>
           )}
 
-          {abierto && clienteId && busqueda.trim().length >= 2 && resultados.length === 0 && (
+          {abierto && clienteId && (busqueda.trim().length >= 2 || conFiltros) && resultados.length === 0 && (
             <ul className="form-resultados" id={idResultados} role="listbox">
               <li className="form-res-vacio">
-                No hay ningún producto que coincida con «{busqueda.trim()}». Pruebe con el corte
-                («anillas»), la especie («pota») o el formato («laminado»).
+                {conFiltros
+                  ? 'Ningún producto cumple estos filtros. Quite alguno con «Limpiar filtros».'
+                  : <>No hay ningún producto que coincida con «{busqueda.trim()}». Pruebe con el corte
+                    («anillas»), la especie («pota») o el formato («laminado»).</>}
               </li>
             </ul>
           )}

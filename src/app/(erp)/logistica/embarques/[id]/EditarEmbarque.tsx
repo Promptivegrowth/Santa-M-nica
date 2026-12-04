@@ -27,6 +27,7 @@ import { useRouter } from 'next/navigation';
 import { accionSegura } from '@/lib/accionSegura';
 import { normalizarNumeroPacking, problemaNumeroPacking, semanaIso } from '@/lib/numeroPacking';
 import { editarEmbarque, type DatosEdicionEmbarque } from '../acciones';
+import { CampoDestino, type OpcionDestino } from '@/components/ventas/CampoDestino';
 
 export function EditarEmbarque({
   embarqueId,
@@ -40,11 +41,12 @@ export function EditarEmbarque({
   noPuede,
   soloProgramacion = false,
   sugerenciasOperador = [],
+  puedeAgregarDestino = false,
 }: {
   embarqueId: number;
   datos: DatosEdicionEmbarque;
   tipoDespacho: string;
-  destinos: { id: number; puerto: string; pais: string }[];
+  destinos: { id: number; puerto: string; pais: string; activo?: boolean }[];
   transportistas: { id: number; nombre: string }[];
   vehiculos: { id: number; placa: string; soat: string | null; revision: string | null }[];
   conductores: { id: number; nombre: string }[];
@@ -56,8 +58,12 @@ export function EditarEmbarque({
   soloProgramacion?: boolean;
   /** Operadores logísticos ya usados, para no escribirlos cada vez distinto. */
   sugerenciasOperador?: string[];
+  /** «＋ Otro destino…» (Isaac 03/12): quien puede dar de alta destinos. */
+  puedeAgregarDestino?: boolean;
 }) {
   const router = useRouter();
+  const [listaDestinos, setListaDestinos] = useState<OpcionDestino[]>(
+    () => destinos.map((x) => ({ id: x.id, nombre: x.puerto, pais: x.pais, activo: x.activo })));
   const [abierto, setAbierto] = useState(false);
   const [d, setD] = useState<DatosEdicionEmbarque>(datos);
   const [aviso, setAviso] = useState<{ ok: boolean; texto: string; campo?: string } | null>(null);
@@ -187,14 +193,18 @@ export function EditarEmbarque({
             {sugerenciasOperador.map((o) => <option key={o} value={o} />)}
           </datalist>
         </label>
-        <label className="form-campo">
-          <span>Destino {tipoDespacho === 'exportacion' && <b className="req">*</b>}</span>
-          <select className="campo" name="destino_id" value={d.destino_id ?? ''} data-error={error('destino_id')} disabled={bloqueado}
-                  onChange={(e) => poner('destino_id', numero(e.target.value))}>
-            <option value="">Sin especificar</option>
-            {destinos.map((x) => <option key={x.id} value={x.id}>{x.puerto}{x.pais ? `, ${x.pais}` : ''}</option>)}
-          </select>
-        </label>
+        {/* Isaac 03/12: con «＋ Otro destino…»; el inactivo ya elegido se conserva (106). */}
+        <CampoDestino
+          destinos={listaDestinos}
+          valor={d.destino_id ?? ''}
+          onChange={(id) => poner('destino_id', id === '' ? null : id)}
+          onAgregado={(x) => setListaDestinos((xs) => (xs.some((y) => y.id === x.id) ? xs.map((y) => (y.id === x.id ? { ...y, activo: true } : y)) : [...xs, x].sort((a, b) => a.nombre.localeCompare(b.nombre))))}
+          etiqueta={<>Destino {tipoDespacho === 'exportacion' && <b className="req">*</b>}</>}
+          vacio="Sin especificar"
+          puedeAgregar={puedeAgregarDestino}
+          dataError={error('destino_id')}
+          disabled={bloqueado}
+        />
         <label className="form-campo">
           <span>Booking</span>
           <input className="campo mono" name="booking" maxLength={40} value={d.booking ?? ''} data-error={error('booking')} disabled={bloqueado}

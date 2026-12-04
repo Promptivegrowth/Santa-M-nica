@@ -40,6 +40,7 @@ import { consolidarEnBodega } from '@/app/(erp)/almacenes/traslados/acciones';
 import { avisoSaltoPacking, normalizarNumeroPacking, problemaNumeroPacking, semanaIso } from '@/lib/numeroPacking';
 import { EN_FRASE_DOCUMENTO, FORMATOS_DOCUMENTO, NOMBRE_DOCUMENTO } from '@/lib/documentosEmbarque';
 import { subirDocumentoEmbarque } from '../subirDocumento';
+import { CampoDestino, type OpcionDestino } from '@/components/ventas/CampoDestino';
 
 const cifra = (n: number, d = 1) =>
   n.toLocaleString('es-PE', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -55,6 +56,7 @@ export function FormularioEmbarque({
   noPuedeTrasladar = null,
   plPropuesto = null,
   sugerenciasOperador = [],
+  puedeAgregarDestino = false,
 }: {
   almacenes: { id: number; nombre: string }[];
   destinos: { id: number; puerto: string; pais: string }[];
@@ -73,9 +75,13 @@ export function FormularioEmbarque({
   plPropuesto?: string | null;
   /** Operadores logísticos ya usados, para sugerirlos. */
   sugerenciasOperador?: string[];
+  /** «＋ Otro destino…» (Isaac 03/12): quien puede dar de alta destinos. */
+  puedeAgregarDestino?: boolean;
 }) {
   const router = useRouter();
   const [guardando, iniciar] = useTransition();
+  const [listaDestinos, setListaDestinos] = useState<OpcionDestino[]>(
+    () => destinos.map((x) => ({ id: x.id, nombre: x.puerto, pais: x.pais })));
 
   const [d, setD] = useState<DatosEmbarque>({
     fecha_programada: hoy,
@@ -653,16 +659,17 @@ export function FormularioEmbarque({
             </small>
           </label>
 
-          <label className="form-campo">
-            <span>Destino {d.tipo_despacho === 'exportacion' && <b className="req">*</b>}</span>
-            <select className="campo" value={d.destino_id ?? ''} data-error={error('destino_id')}
-                    onChange={(e) => campo('destino_id', e.target.value ? Number(e.target.value) : null)}>
-              <option value="">Sin especificar</option>
-              {destinos.map((x) => (
-                <option key={x.id} value={x.id}>{x.puerto}{x.pais ? `, ${x.pais}` : ''}</option>
-              ))}
-            </select>
-          </label>
+          {/* Isaac 03/12: con «＋ Otro destino…» para agregar puertos sin salir de aquí. */}
+          <CampoDestino
+            destinos={listaDestinos}
+            valor={d.destino_id ?? ''}
+            onChange={(id) => campo('destino_id', id === '' ? null : id)}
+            onAgregado={(x) => setListaDestinos((xs) => (xs.some((y) => y.id === x.id) ? xs : [...xs, x].sort((a, b) => a.nombre.localeCompare(b.nombre))))}
+            etiqueta={<>Destino {d.tipo_despacho === 'exportacion' && <b className="req">*</b>}</>}
+            vacio="Sin especificar"
+            puedeAgregar={puedeAgregarDestino}
+            dataError={error('destino_id')}
+          />
 
           <label className="form-campo">
             <span>Booking</span>

@@ -98,10 +98,8 @@ const CATALOGOS: Catalogo[] = [
   },
   {
     clave: 'destinos', titulo: 'Destinos',
-    desc: 'Puertos de destino y su país.',
-    tabla: 'destinos',
-    columnas: 'id, puerto, pais, activo',
-    orden: 'puerto',
+    desc: 'Puertos de destino y su país. Se agregan, inactivan y eliminan en su pantalla.',
+    ruta: '/ventas/destinos',
   },
   {
     clave: 'vehiculos', titulo: 'Vehículos',

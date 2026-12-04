@@ -12,13 +12,17 @@
  *
  *  Va en un componente aparte para no engordar FormularioVenta, que es de
  *  varias áreas.
+ *
+ *  Isaac 03/12: también lo usa el embarque («¿cómo se agregan puertos de
+ *  destino?»), y los destinos inactivos (106) no se ofrecen, salvo el que el
+ *  documento ya tiene: si no, al editarlo se perdería sin avisar.
  * ============================================================================
  */
-import { useState, useTransition } from 'react';
+import { useState, useTransition, type ReactNode } from 'react';
 import { agregarDestino } from '@/app/(erp)/ventas/accionesDestino';
 import { accionSegura } from '@/lib/accionSegura';
 
-export type OpcionDestino = { id: number; nombre: string; pais: string };
+export type OpcionDestino = { id: number; nombre: string; pais: string; activo?: boolean };
 
 /** El valor especial del desplegable que abre las casillas. */
 const OTRO = 'otro';
@@ -29,6 +33,10 @@ export function CampoDestino({
   onChange,
   onAgregado,
   disabled = false,
+  etiqueta = 'Destino',
+  vacio = 'Sin definir',
+  puedeAgregar = true,
+  dataError,
 }: {
   destinos: OpcionDestino[];
   valor: number | '';
@@ -36,6 +44,12 @@ export function CampoDestino({
   /** El destino recién dado de alta, para sumarlo a la lista del formulario. */
   onAgregado: (d: OpcionDestino) => void;
   disabled?: boolean;
+  etiqueta?: ReactNode;
+  /** El texto de la opción vacía. */
+  vacio?: string;
+  /** Almacén ve el embarque pero no da de alta destinos (registrar_destino). */
+  puedeAgregar?: boolean;
+  dataError?: string;
 }) {
   const [escribiendo, setEscribiendo] = useState(false);
   const [puerto, setPuerto] = useState('');
@@ -45,6 +59,8 @@ export function CampoDestino({
 
   //  Los países que ya se usan, para sugerirlos al escribir.
   const paises = [...new Set(destinos.map((d) => d.pais).filter(Boolean))].sort();
+  //  Inactivos fuera de la lista, menos el que ya está elegido (106).
+  const opciones = destinos.filter((d) => d.activo !== false || d.id === valor);
 
   function agregar() {
     setAviso(null);
@@ -63,13 +79,14 @@ export function CampoDestino({
 
   return (
     <div className="form-campo" data-campo="destino">
-      <span className="etiqueta">Destino</span>
+      <span className="etiqueta">{etiqueta}</span>
       <select
         className="campo"
         name="destino"
         aria-label="Destino"
         value={escribiendo ? OTRO : valor}
         disabled={disabled}
+        data-error={dataError}
         onChange={(e) => {
           setAviso(null);
           if (e.target.value === OTRO) { setEscribiendo(true); return; }
@@ -77,9 +94,11 @@ export function CampoDestino({
           onChange(e.target.value ? Number(e.target.value) : '');
         }}
       >
-        <option value="">Sin definir</option>
-        {destinos.map((d) => <option key={d.id} value={d.id}>{d.nombre} · {d.pais}</option>)}
-        <option value={OTRO}>＋ Otro destino (no está en la lista)…</option>
+        <option value="">{vacio}</option>
+        {opciones.map((d) => (
+          <option key={d.id} value={d.id}>{d.nombre} · {d.pais}{d.activo === false ? ' (inactivo)' : ''}</option>
+        ))}
+        {puedeAgregar && <option value={OTRO}>＋ Otro destino (no está en la lista)…</option>}
       </select>
 
       {escribiendo && (

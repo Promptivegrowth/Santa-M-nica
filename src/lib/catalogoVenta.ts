@@ -84,7 +84,8 @@ export async function cargarCatalogoVenta() {
       .eq('activo', true)
       .order('razon_social'),
     supabase.from('vendedores').select('id, nombre').eq('activo', true).order('nombre'),
-    supabase.from('destinos').select('id, puerto, pais').eq('activo', true).order('puerto'),
+    //  Todos, con su estado: el campo ofrece los activos y conserva el ya elegido (106).
+    supabase.from('destinos').select('id, puerto, pais, activo').order('puerto'),
     supabase
       .from('listas_precio')
       .select('id, nombre, moneda, incoterm')
@@ -185,6 +186,7 @@ export async function cargarCatalogoVenta() {
       id: d.id as number,
       nombre: d.puerto as string,
       pais: d.pais as string,
+      activo: Boolean(d.activo),
     })),
     listas: (listas ?? []).map((l) => ({
       id: l.id as number,

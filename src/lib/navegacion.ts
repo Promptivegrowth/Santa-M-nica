@@ -83,6 +83,8 @@ export const NAVEGACION: Grupo[] = [
       { titulo: 'Control de pedidos', ruta: '/ventas/control',        icono: 'control',        ayuda: 'Los que están en riesgo', roles: ['gerencia', 'operaciones', 'comercial', 'comex', 'consulta'] },
       { titulo: 'Disponibilidad',     ruta: '/ventas/disponibilidad', icono: 'disponibilidad', ayuda: 'Cuánto se puede vender de verdad', roles: TODOS },
       { titulo: 'Productos',          ruta: '/ventas/productos',      icono: 'productos',      ayuda: 'El maestro de lo que se vende', roles: TODOS },
+      /* Isaac 03/12: agregar, inactivar y eliminar puertos de destino (106). */
+      { titulo: 'Destinos',           ruta: '/ventas/destinos',       icono: 'bandera',        ayuda: 'Los puertos de destino: agregar, inactivar o eliminar', roles: ['gerencia', 'operaciones', 'comercial', 'comex', 'consulta'] },
       { titulo: 'Rentabilidad',       ruta: '/finanzas/rentabilidad', icono: 'rentabilidad', ayuda: 'Margen por pedido y cliente', roles: ['gerencia', 'operaciones', 'comercial'] },
     ],
   },

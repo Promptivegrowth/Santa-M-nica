@@ -90,7 +90,7 @@ export default async function PaginaReservas(props: PageProps<'/almacenes/reserv
     // deduce los tipos de la consulta leyendo ese texto en tiempo de
     // compilación, y una suma de cadenas le impide hacerlo.
     .select(
-      'id, bultos, peso_neto_kg, estado, vence_el, creado_en, creado_por, liberado_en, motivo_liberacion, sku_solicitado_id, sku_reservado_id, solicitado:sku_presentaciones!reservas_sku_solicitado_id_fkey(skus(codigo)), lotes(id, codigo_pallet, fecha_produccion, sku_presentaciones(skus(codigo, corte, especies(nombre)))), almacenes(nombre), pedido_lineas(pedido_id, pedidos(numero_proforma, ciclo, clientes(id, razon_social)))',
+      'id, bultos, peso_neto_kg, estado, vence_el, creado_en, creado_por, liberado_en, motivo_liberacion, sku_solicitado_id, sku_reservado_id, solicitado:sku_presentaciones!reservas_sku_solicitado_id_fkey(skus(codigo), presentaciones(codigo, descripcion)), lotes(id, codigo_pallet, fecha_produccion, sku_presentaciones(skus(codigo, corte, especies(nombre), formatos(nombre)), presentaciones(codigo, descripcion, congelamiento))), almacenes(nombre), pedido_lineas(pedido_id, pedidos(numero_proforma, ciclo, clientes(id, razon_social)))',
       { count: 'exact' }
     );
 
@@ -302,7 +302,7 @@ export default async function PaginaReservas(props: PageProps<'/almacenes/reserv
                 <thead>
                   <tr>
                     <th>Lote</th>
-                    <th>Producto</th>
+                    <th style={{ minWidth: '16rem' }}>Producto</th>
                     <th>Almacén</th>
                     <th>Pedido</th>
                     <th>Cliente</th>
@@ -319,6 +319,7 @@ export default async function PaginaReservas(props: PageProps<'/almacenes/reserv
                     const lote = uno<Record<string, unknown>>(r.lotes);
                     const sp = uno<Record<string, unknown>>(lote?.sku_presentaciones);
                     const sku = uno<Record<string, unknown>>(sp?.skus);
+                    const pres = uno<Record<string, unknown>>(sp?.presentaciones);
                     const pl = uno<Record<string, unknown>>(r.pedido_lineas);
                     const ped = uno<Record<string, unknown>>(pl?.pedidos);
                     const cli = uno<Record<string, unknown>>(ped?.clientes);
@@ -334,18 +335,48 @@ export default async function PaginaReservas(props: PageProps<'/almacenes/reserv
                             </Link>
                           ) : '—'}
                         </td>
-                        <td style={{ fontSize: '.78rem' }}>
-                          {campo(sku?.especies, 'nombre')} · {campo(sku, 'corte')}
+                        {/*
+                          El producto ENTERO (Isaac 03/12): especie, formato y corte, y debajo
+                          el SKU, la presentación y el congelamiento. Antes salía solo
+                          «POTA · "P" 1000-UP», y dos reservas del mismo corte en sacos
+                          distintos se veían iguales.
+                        */}
+                        <td style={{ fontSize: '.78rem' }} data-col="producto">
+                          <span style={{ fontWeight: 600 }}>
+                            {[campo(sku?.especies, 'nombre', ''), campo(sku?.formatos, 'nombre', ''), campo(sku, 'corte', '')].filter(Boolean).join(' · ') || '—'}
+                          </span>
+                          <br />
+                          <span style={{ fontSize: '.72rem', color: 'var(--tinta-2)' }}>
+                            {[
+                              campo(sku, 'codigo', '') && `SKU ${campo(sku, 'codigo')}`,
+                              campo(pres, 'descripcion', ''),
+                              campo(pres, 'codigo', ''),
+                              //  «PLACAS20 KG#8» ya dice placas: no se repite.
+                              campo(pres, 'codigo', '').toLowerCase().includes(campo(pres, 'congelamiento', '').toLowerCase())
+                                ? '' : campo(pres, 'congelamiento', ''),
+                            ].filter(Boolean).join(' · ')}
+                          </span>
                           {/* SKU equivalente (octubre, punto 10): qué se pidió y qué se apartó. */}
-                          {r.sku_solicitado_id !== r.sku_reservado_id && (
-                            <>
-                              <br />
-                              <span className="pill pill-atencion">Equivalente</span>{' '}
-                              <span style={{ fontSize: '.7rem', color: 'var(--tinta-3)' }}>
-                                apartado {campo(sku, 'codigo')} · se pidió {campo(uno<Record<string, unknown>>(r.solicitado)?.skus, 'codigo')}
-                              </span>
-                            </>
-                          )}
+                          {r.sku_solicitado_id !== r.sku_reservado_id && (() => {
+                            const sol = uno<Record<string, unknown>>(r.solicitado);
+                            const solSku = campo(sol?.skus, 'codigo', '');
+                            const solPres = uno<Record<string, unknown>>(sol?.presentaciones);
+                            //  Mismo SKU en otro saco: lo que cambia es la presentación, y eso se dice
+                            //  (antes salía «apartado 169 · se pidió 169»).
+                            const mismoSku = solSku === campo(sku, 'codigo', '');
+                            const nombre = (cod: string, p: Record<string, unknown> | undefined) =>
+                              [mismoSku ? '' : `SKU ${cod}`, campo(p, 'descripcion', ''), campo(p, 'codigo', '')]
+                                .filter(Boolean).join(' · ');
+                            return (
+                              <>
+                                <br />
+                                <span className="pill pill-atencion">Equivalente</span>{' '}
+                                <span style={{ fontSize: '.7rem', color: 'var(--tinta-3)' }}>
+                                  apartado {nombre(campo(sku, 'codigo', ''), pres)} · se pidió {nombre(solSku, solPres)}
+                                </span>
+                              </>
+                            );
+                          })()}
                         </td>
                         <td style={{ fontSize: '.78rem' }}>{campo(r.almacenes, 'nombre')}</td>
                         <td className="mono">

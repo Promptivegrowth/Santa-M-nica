@@ -23,7 +23,7 @@ import { EsqueletoKpi, EsqueletoTabla, EsqueletoFicha } from '@/components/ui/Es
 import { Icono } from '@/components/estructura/Icono';
 import { fecha, num, dinero, tm, etiquetaEstado, diasDesdeHoy } from '@/lib/formato';
 import { aDolares } from '@/lib/moneda';
-import { veCostos, rolPuedeVerRuta, type Rol } from '@/lib/navegacion';
+import { veCostos, rolPuedeVerRuta, puedeVender, type Rol } from '@/lib/navegacion';
 import { uno, campo } from '@/lib/relaciones';
 import { PUEDEN_CONSOLIDAR, mensajeNoPuede, rolPuede } from '@/lib/permisosLogistica';
 import { NuevoPacking } from './NuevoPacking';
@@ -206,7 +206,9 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
     //  Los catálogos del formulario de edición, solo para quien puede editar.
     puedeEditar
       ? Promise.all([
-          supabase.from('destinos').select('id, puerto, pais').eq('activo', true).order('puerto'),
+          //  Los activos más el que ya tiene, aunque esté inactivo (106): si no, al guardar se perdería.
+          supabase.from('destinos').select('id, puerto, pais, activo')
+            .or(`activo.eq.true,id.eq.${Number(e.destino_id ?? 0) || 0}`).order('puerto'),
           supabase.from('transportistas').select('id, razon_social').eq('activo', true).order('razon_social'),
           supabase.from('vehiculos').select('id, placa, soat_vence, revision_vence').eq('activo', true).order('placa'),
           supabase.from('conductores').select('id, nombre').eq('activo', true).order('nombre'),
@@ -451,7 +453,8 @@ async function CuerpoEmbarque({ embId, e }: { embId: number; e: Record<string, u
                 operador_logistico: (e.operador_logistico as string | null) ?? null,
                 numero_packing: (e.numero_packing as string | null) ?? null,
               }}
-              destinos={(destinosCat?.data ?? []).map((x) => ({ id: Number(x.id), puerto: String(x.puerto), pais: String(x.pais ?? '') }))}
+              destinos={(destinosCat?.data ?? []).map((x) => ({ id: Number(x.id), puerto: String(x.puerto), pais: String(x.pais ?? ''), activo: Boolean(x.activo) }))}
+              puedeAgregarDestino={puedeVender((usuario?.rol ?? 'consulta') as Rol)}
               transportistas={(transportistasCat?.data ?? []).map((t) => ({ id: Number(t.id), nombre: String(t.razon_social) }))}
               vehiculos={(vehiculosCat?.data ?? []).map((v) => ({
                 id: Number(v.id), placa: String(v.placa),
