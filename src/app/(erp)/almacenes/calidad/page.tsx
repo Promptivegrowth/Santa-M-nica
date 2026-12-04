@@ -47,15 +47,34 @@ const TONO: Record<string, 'ok' | 'atencion' | 'critico' | 'neutro'> = {
   liberado: 'ok', observado: 'atencion', inmovilizado: 'critico', espera_resultados: 'neutro',
 };
 
+/*
+ * LAS TARJETAS SON SEGMENTADORES (Oliver, 04/12): «si presiono 57.8 TN que me
+ * mande al mismo visualizador, pero solo de esas 57.8». Antes «Toneladas
+ * bloqueadas» y «Solo mercado nacional» llevaban a Alertas (lote a lote) y las
+ * otras filtraban los dictámenes por su estado, con lo que el cuadro no sumaba
+ * lo que decía la tarjeta. Ahora cada tarjeta deja en el cuadro los PALLETS
+ * de esa tarjeta y con SUS kilos, así que el total del cuadro es la cifra de
+ * la tarjeta. Pulsar otra vez la tarjeta elegida quita el filtro.
+ */
+const SEGMENTOS = {
+  bloqueado: 'Toneladas bloqueadas',
+  observado: 'Observado',
+  inmovilizado: 'Inmovilizado',
+  en_espera: 'Esperando resultados',
+  condicionado: 'Solo mercado nacional',
+} as const;
+type Segmento = keyof typeof SEGMENTOS;
+
 export default async function PaginaCalidad(props: PageProps<'/almacenes/calidad'>) {
   const q = await props.searchParams;
   const estado = (q.estado as string) ?? '';
   const vista = q.vista === 'detalle' ? 'detalle' : 'producto';
+  const seg: Segmento | null = typeof q.cond === 'string' && q.cond in SEGMENTOS ? (q.cond as Segmento) : null;
   const supabase = await crearClienteServidor();
 
   /* Todos los vigentes (son ~175): el cuadro por producto tiene que sumarlos
      todos, y la API corta en mil sin avisar. */
-  const [filas, { data: todos }, { data: bloqueadoTm }, { data: retenido }] = await Promise.all([
+  const [filasTodas, { data: todosLosDictamenes }, { data: bloqueadoTm }, { data: retenido }, bloqueadoLotes] = await Promise.all([
     traerTodo<Record<string, unknown>>((d, h) => {
       let c = supabase
         .from('dictamenes_calidad')
@@ -64,17 +83,35 @@ export default async function PaginaCalidad(props: PageProps<'/almacenes/calidad
       if (estado) c = c.eq('estado', estado);
       return c.order('emitido_en', { ascending: false }).order('id', { ascending: false }).range(d, h);
     }),
-    supabase.from('dictamenes_calidad').select('estado, motivo_texto, motivos(nombre)').eq('vigente', true),
+    supabase.from('dictamenes_calidad').select('lote_id, estado, motivo_texto, motivos(nombre)').eq('vigente', true),
     supabase.from('v_resumen_inventario').select('bloqueado_kg').single(),
     //  Las tarjetas en TONELADAS (Oliver: «la base es toneladas»), por la
     //  condición más fuerte de cada pallet. Contar dictámenes no decía cuánto
     //  producto hay: un pallet puede tener tres.
-    supabase.from('v_stock_condicion').select('condicion, fisico_kg'),
+    supabase.from('v_stock_condicion').select('lote_id, condicion, fisico_kg'),
+    //  Los kilos bloqueados de cada pallet: lo que suma «Toneladas bloqueadas».
+    traerTodo<{ lote_id: number; bloqueado_kg: number }>((d, h) => supabase
+      .from('v_stock_lote').select('lote_id, bloqueado_kg').gt('bloqueado_kg', 0)
+      .order('lote_id').range(d, h)),
   ]);
 
   const toneladas = (c: string) => (retenido ?? []).filter((r) => r.condicion === c)
     .reduce((s, r) => s + Number(r.fisico_kg), 0);
   const pallets = (c: string) => (retenido ?? []).filter((r) => r.condicion === c).length;
+
+  /* Los pallets de la tarjeta elegida y sus kilos (los mismos que suma la tarjeta). */
+  const kgSegmento = new Map<number, number>();
+  if (seg === 'bloqueado') {
+    for (const r of bloqueadoLotes) kgSegmento.set(Number(r.lote_id), (kgSegmento.get(Number(r.lote_id)) ?? 0) + Number(r.bloqueado_kg));
+  } else if (seg) {
+    for (const r of retenido ?? []) {
+      if (r.condicion !== seg) continue;
+      kgSegmento.set(Number(r.lote_id), (kgSegmento.get(Number(r.lote_id)) ?? 0) + Number(r.fisico_kg));
+    }
+  }
+  const enSegmento = (loteId: unknown) => !seg || kgSegmento.has(Number(loteId));
+  const filas = filasTodas.filter((d) => enSegmento(uno<Record<string, unknown>>(d.lotes)?.id));
+  const todos = (todosLosDictamenes ?? []).filter((d) => enSegmento(d.lote_id));
 
   /*
    * Motivos más frecuentes de observación.
@@ -107,6 +144,8 @@ export default async function PaginaCalidad(props: PageProps<'/almacenes/calidad
     : { data: [] as { lote_id: number; fisico_kg: number }[] };
   const kgLote = new Map<number, number>();
   for (const r of stockLotes ?? []) kgLote.set(Number(r.lote_id), (kgLote.get(Number(r.lote_id)) ?? 0) + Number(r.fisico_kg));
+  /** Con una tarjeta elegida, los kilos que esa tarjeta le cuenta al pallet. */
+  const kgDe = (loteId: number) => (seg ? kgSegmento.get(loteId) : kgLote.get(loteId)) ?? 0;
 
   type Producto = {
     sku: string; especie: string; familia: string; corte: string;
@@ -125,20 +164,24 @@ export default async function PaginaCalidad(props: PageProps<'/almacenes/calidad
       lotes: new Set<number>(), kg: 0, dictamenes: [],
     };
     const idLote = Number(lote?.id);
-    if (idLote && !p.lotes.has(idLote)) { p.lotes.add(idLote); p.kg += kgLote.get(idLote) ?? 0; }
+    if (idLote && !p.lotes.has(idLote)) { p.lotes.add(idLote); p.kg += kgDe(idLote); }
     p.dictamenes.push(d);
     porProducto.set(clave, p);
   }
   const productos = [...porProducto.values()].sort((a, b) => b.kg - a.kg || b.lotes.size - a.lotes.size);
   const kgProductos = productos.reduce((t, p) => t + p.kg, 0);
 
-  const enlaceVista = (v: string) => {
+  const enlace = (v: string, s: Segmento | null) => {
     const p = new URLSearchParams();
     if (estado) p.set('estado', estado);
+    if (s) p.set('cond', s);
     if (v === 'detalle') p.set('vista', 'detalle');
     const t = p.toString();
     return `/almacenes/calidad${t ? '?' + t : ''}`;
   };
+  const enlaceVista = (v: string) => enlace(v, seg);
+  /** La tarjeta filtra; pulsar la que ya está elegida quita el filtro. */
+  const enlaceTarjeta = (s: Segmento) => enlace(vista, seg === s ? null : s);
 
   /** El motivo: el tipificado arriba y lo escrito debajo, si hay los dos. */
   const celdaMotivo = (d: Record<string, unknown>) => {
@@ -165,16 +208,29 @@ export default async function PaginaCalidad(props: PageProps<'/almacenes/calidad
       />
 
       <RejillaKpi>
-        <Kpi etiqueta="Toneladas bloqueadas" valor={tm(bloqueadoTm?.bloqueado_kg ?? 0)} sufijo="TM" tono="critico" href="/almacenes/alertas#condicion" />
+        <Kpi etiqueta="Toneladas bloqueadas" valor={tm(bloqueadoTm?.bloqueado_kg ?? 0)} sufijo="TM" tono="critico"
+             nota={`${num(new Set(bloqueadoLotes.map((r) => Number(r.lote_id))).size)} pallets`}
+             href={enlaceTarjeta('bloqueado')} activa={seg === 'bloqueado'} />
         <Kpi etiqueta="Observado" valor={tm(toneladas('observado'))} sufijo="TM" tono="atencion"
-             nota={`${num(pallets('observado'))} pallets`} href="/almacenes/calidad?estado=observado" />
+             nota={`${num(pallets('observado'))} pallets`} href={enlaceTarjeta('observado')} activa={seg === 'observado'} />
         <Kpi etiqueta="Inmovilizado" valor={tm(toneladas('inmovilizado'))} sufijo="TM" tono="critico"
-             nota={`${num(pallets('inmovilizado'))} pallets`} href="/almacenes/calidad?estado=inmovilizado" />
+             nota={`${num(pallets('inmovilizado'))} pallets`} href={enlaceTarjeta('inmovilizado')} activa={seg === 'inmovilizado'} />
         <Kpi etiqueta="Esperando resultados" valor={tm(toneladas('en_espera'))} sufijo="TM" tono="neutro"
-             nota={`${num(pallets('en_espera'))} pallets`} href="/almacenes/calidad?estado=espera_resultados" />
+             nota={`${num(pallets('en_espera'))} pallets`} href={enlaceTarjeta('en_espera')} activa={seg === 'en_espera'} />
         <Kpi etiqueta="Solo mercado nacional" valor={tm(toneladas('condicionado'))} sufijo="TM" tono="ok"
-             nota={`${num(pallets('condicionado'))} pallets · libres para pedidos nacionales`} href="/almacenes/alertas?cond=condicionado#condicion" />
+             nota={`${num(pallets('condicionado'))} pallets · libres para pedidos nacionales`}
+             href={enlaceTarjeta('condicionado')} activa={seg === 'condicionado'} />
       </RejillaKpi>
+
+      {seg && (
+        <div className="ficha-aviso documento-mensaje no-imprimir" role="status" data-aviso="segmento-calidad"
+             style={{ display: 'flex', alignItems: 'center', gap: '.75rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+          <span>
+            Viendo solo <strong>{SEGMENTOS[seg]}</strong>: el gráfico y el cuadro de abajo muestran únicamente esos pallets.
+          </span>
+          <Link href={enlace(vista, null)} className="btn btn-sutil btn-chico" data-accion="quitar-segmento">Ver todo</Link>
+        </div>
+      )}
 
       {motivos.length > 0 && (
         <Panel titulo="Motivos de observación más frecuentes" className="mb-espacio">
@@ -188,9 +244,9 @@ export default async function PaginaCalidad(props: PageProps<'/almacenes/calidad
       )}
 
       <Panel
-        titulo={vista === 'producto'
+        titulo={(vista === 'producto'
           ? `${num(productos.length)} productos · ${tm(kgProductos)} TM`
-          : `${num(filas.length)} dictámenes vigentes`}
+          : `${num(filas.length)} dictámenes vigentes`) + (seg ? ` · ${SEGMENTOS[seg]}` : '')}
         acciones={
           <nav className="pestanas-linea no-imprimir" aria-label="Cómo ver los dictámenes">
             <Link href={enlaceVista('producto')} className="pestana" data-activa={vista === 'producto' ? 'si' : 'no'}>Producto</Link>
@@ -243,7 +299,7 @@ export default async function PaginaCalidad(props: PageProps<'/almacenes/calidad
                                   <td><Etiqueta texto={etiquetaEstado(d.estado as string)} tono={TONO[d.estado as string] ?? 'neutro'} /></td>
                                   <td>{etiquetaEstado(d.tipo as string)}</td>
                                   <td>{celdaMotivo(d)}</td>
-                                  <td className="num">{tm(kgLote.get(Number(lote?.id)) ?? 0)}</td>
+                                  <td className="num">{tm(kgDe(Number(lote?.id)))}</td>
                                   <td>{String(uno<Record<string, unknown>>(d.usuarios)?.nombre ?? '—')}</td>
                                   <td className="num">{fechaHora(d.emitido_en as string)}</td>
                                 </tr>

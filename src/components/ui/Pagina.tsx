@@ -55,6 +55,7 @@ export function Kpi({
   tono = 'neutro',
   nota,
   href,
+  activa = false,
 }: {
   etiqueta: string;
   valor: string | number;
@@ -62,6 +63,8 @@ export function Kpi({
   tono?: 'neutro' | 'ok' | 'atencion' | 'critico' | 'marca';
   nota?: string;
   href?: string;
+  /** La tarjeta que está filtrando la pantalla (segmentador). */
+  activa?: boolean;
 }) {
   const contenido = (
     <>
@@ -75,7 +78,8 @@ export function Kpi({
   );
 
   return href ? (
-    <Link href={href} className="kpi panel kpi-enlace">{contenido}</Link>
+    <Link href={href} className="kpi panel kpi-enlace" data-activa={activa ? 'si' : undefined}
+          aria-current={activa ? 'true' : undefined}>{contenido}</Link>
   ) : (
     <div className="kpi panel">{contenido}</div>
   );

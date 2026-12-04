@@ -412,6 +412,7 @@ table.datos td.mono {
 }
 .kpi-enlace { text-decoration: none; color: inherit; transition: border-color .12s ease, transform .12s ease; display: block; }
 .kpi-enlace:hover { border-color: var(--acento-2); transform: translateY(-1px); }
+.kpi-enlace[data-activa='si'] { border-color: var(--acento); box-shadow: inset 0 0 0 1px var(--acento); background: var(--acento-suave); }
 .kpi-valor[data-tono='ok']       { color: var(--ok); }
 .kpi-valor[data-tono='atencion'] { color: var(--atencion); }
 .kpi-valor[data-tono='critico']  { color: var(--critico); }
