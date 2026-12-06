@@ -26,7 +26,7 @@ import { Icono } from '@/components/estructura/Icono';
 import { accionSegura } from '@/lib/accionSegura';
 import './despachar.css';
 import {
-  lotesCargables, agregarLoteAlPacking, quitarLoteDelPacking,
+  lotesCargables, agregarLoteAlPacking, quitarLotesDelPacking,
   type LoteCargable, type Cargables,
 } from '../acciones';
 import { dividirPallet } from '@/app/(erp)/almacenes/lotes/acciones';
@@ -131,6 +131,8 @@ export function CargarLotes({
   const [busca, setBusca] = useState('');
   /* Los marcados para cargar enteros de una vez. */
   const [marcados, setMarcados] = useState<Set<string>>(new Set());
+  /* Los cargados marcados para quitarlos de una vez (Dany, 05/12). */
+  const [aQuitar, setAQuitar] = useState<Set<number>>(new Set());
 
   const candidatos = datos?.lotes ?? null;
 
@@ -234,16 +236,15 @@ export function CargarLotes({
   }
 
   /** Quita del contenedor uno o varios lotes (las partes de un mismo pallet). */
-  function quitar(...lotes: number[]) {
+  /** Quita uno o varios pallets; cada fila trae todas sus partes (lotes). */
+  function quitar(filas: { lote_id: number; partes?: { lote_id: number }[] }[]) {
     setAviso(null);
+    const lotes = filas.flatMap((l) => (l.partes ?? [l]).map((p) => p.lote_id));
     iniciarGuardado(async () => {
-      let r: { ok: boolean; mensaje: string } = { ok: false, mensaje: '' };
-      for (const loteId of lotes) {
-        r = await conRed(() => quitarLoteDelPacking(packingId, loteId));
-        if (!r.ok) break;
-      }
+      const r = await conRed(() => quitarLotesDelPacking(packingId, lotes, filas.length));
       setAviso({ tipo: r.ok ? 'ok' : 'mal', texto: r.mensaje });
       if (r.ok) {
+        setAQuitar(new Set());
         router.refresh();
         if (datos) await recargar();
       }
@@ -388,6 +389,23 @@ export function CargarLotes({
     });
   })();
 
+  const puedeQuitar = puede && !despachado;
+  const filasAQuitar = filasCargadas.filter((l) => aQuitar.has(l.lote_id));
+  const kgAQuitar = filasAQuitar.reduce((s, l) => s + l.peso, 0);
+  const todosAQuitar = filasCargadas.length > 0 && filasAQuitar.length === filasCargadas.length;
+  function marcarQuitar(loteId: number) {
+    setAQuitar((m) => {
+      const n = new Set(m);
+      if (n.has(loteId)) n.delete(loteId); else n.add(loteId);
+      return n;
+    });
+  }
+  function quitarMarcados() {
+    const n = filasAQuitar.length;
+    if (n > 1 && !confirm(`¿Quitar ${n} pallets del contenedor (${cifra(kgAQuitar / 1000, 2)} TM)? El plano de estiba se reacomoda solo.`)) return;
+    quitar(filasAQuitar);
+  }
+
   return (
     <div className="cargar">
       <div className="cargar-barra">
@@ -396,6 +414,13 @@ export function CargarLotes({
           <b>{cifra(totalBultos)}</b> bultos · <b>{cifra(totalKg / 1000, 2)}</b> TM
           {despachado ? (conDiferencias ? ' despachados' : ' · salió todo lo cargado') : ''}
         </span>
+        {puedeQuitar && filasAQuitar.length > 0 && (
+          <button type="button" className="btn btn-peligro-borde btn-chico" data-accion="quitar-marcados"
+                  onClick={quitarMarcados} disabled={guardando} style={{ marginLeft: 'auto' }}>
+            {guardando ? 'Quitando…'
+              : `Quitar ${filasAQuitar.length} marcado${filasAQuitar.length === 1 ? '' : 's'} · ${cifra(kgAQuitar / 1000, 2)} TM`}
+          </button>
+        )}
         {puede && (
           <button type="button" className="btn btn-secundario btn-chico"
                   onClick={candidatos ? () => setDatos(null) : abrir} disabled={cargando}>
@@ -424,6 +449,12 @@ export function CargarLotes({
           <table className="datos" data-cuadro="pallets-cargados">
             <thead>
               <tr>
+                {puedeQuitar && (
+                  <th style={{ width: '2rem' }}>
+                    <input type="checkbox" aria-label="Marcar todos para quitar" checked={todosAQuitar}
+                           onChange={() => setAQuitar(todosAQuitar ? new Set() : new Set(filasCargadas.map((l) => l.lote_id)))} />
+                  </th>
+                )}
                 <th>Pallet</th><th>Producto</th>
                 {variosAlmacenes && <th>Sale de</th>}
                 {conDiferencias ? (
@@ -439,7 +470,13 @@ export function CargarLotes({
             <tbody>
               {filasCargadas.map((l) => (
                 <tr key={l.lote_id} data-lote={l.lote_id} data-bloqueado={l.bloqueo ? 'si' : 'no'}
-                    data-diferencia={l.motivo ? 'si' : 'no'}>
+                    data-diferencia={l.motivo ? 'si' : 'no'} data-elegido={aQuitar.has(l.lote_id) ? 'si' : 'no'}>
+                  {puedeQuitar && (
+                    <td>
+                      <input type="checkbox" aria-label={`Marcar ${l.pallet} para quitar`}
+                             checked={aQuitar.has(l.lote_id)} onChange={() => marcarQuitar(l.lote_id)} />
+                    </td>
+                  )}
                   <td className="mono">
                     {l.pallet}
                     {l.partes && (
@@ -480,7 +517,7 @@ export function CargarLotes({
                   {puede && (
                     <td>
                       <button type="button" className="btn btn-sutil btn-chico"
-                              onClick={() => quitar(...(l.partes ?? [l]).map((p) => p.lote_id))} disabled={guardando}>
+                              onClick={() => quitar([l])} disabled={guardando}>
                         Quitar
                       </button>
                     </td>

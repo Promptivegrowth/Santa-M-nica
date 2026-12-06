@@ -976,8 +976,22 @@ async function devolverApartadoAjeno(packingId: number, loteId: number) {
 }
 
 export async function quitarLoteDelPacking(packingId: number, loteId: number): Promise<Resultado> {
+  return quitarLotesDelPacking(packingId, [loteId]);
+}
+
+/**
+ * Quita varios pallets de una vez (Dany, 05/12: «que pueda seleccionar para
+ * quitar varios de uno solo»). Se borran juntos y el plano se reacomoda una
+ * sola vez al final, no pallet por pallet.
+ */
+export async function quitarLotesDelPacking(
+  packingId: number, loteIds: number[], pallets?: number
+): Promise<Resultado> {
   const permiso = await autorizar();
   if (permiso.error) return { ok: false, mensaje: permiso.error };
+
+  const ids = [...new Set(loteIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (ids.length === 0) return { ok: false, mensaje: 'No marcó ningún pallet para quitar.' };
 
   const estado = await comprobarAbierto(packingId);
   if (estado.error) return { ok: false, mensaje: estado.error };
@@ -985,16 +999,18 @@ export async function quitarLoteDelPacking(packingId: number, loteId: number): P
   const supabase = await crearClienteServidor();
 
   const { error } = await supabase
-    .from('packing_lineas').delete().eq('packing_list_id', packingId).eq('lote_id', loteId);
+    .from('packing_lineas').delete().eq('packing_list_id', packingId).in('lote_id', ids);
 
   if (error) return { ok: false, mensaje: mensajeDeBase(error, 'No se pudo quitar') };
-  await devolverApartadoAjeno(packingId, loteId);
+  for (const loteId of ids) await devolverApartadoAjeno(packingId, loteId);
 
   // Sale también del plano, y lo que iba detrás avanza a ocupar su hueco (Dany, 01/12).
   const plano = await reacomodar(packingId);
 
   refrescar(packingId);
-  return { ok: true, mensaje: `Pallet quitado del packing.${plano}` };
+  //  Un pallet armado en varias fechas son varios lotes: se cuenta como uno.
+  const n = pallets ?? ids.length;
+  return { ok: true, mensaje: `${n === 1 ? 'Pallet quitado' : `${n} pallets quitados`} del packing.${plano}` };
 }
 
 /* ==========================================================================

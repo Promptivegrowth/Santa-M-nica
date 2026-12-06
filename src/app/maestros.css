@@ -705,6 +705,8 @@ tr.facturar-total th {
   padding: .2rem .6rem .6rem;
 }
 .cargar-panel table.datos tr[data-elegido="si"] { background: var(--acento-suave); }
+/* Marcados para quitar del contenedor (Dany, 05/12). */
+table[data-cuadro="pallets-cargados"] tr[data-elegido="si"] { background: var(--critico-suave, var(--acento-suave)); }
 .cargar-confirma {
   display: flex; flex-wrap: wrap; align-items: flex-end; gap: .8rem;
   padding-block-start: .7rem; margin-block-start: .5rem;
