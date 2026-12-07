@@ -485,7 +485,7 @@ export async function crearPacking(d: DatosPackingNuevo): Promise<Resultado> {
 
     const { data: reservas } = await supabase
       .from('reservas')
-      .select('lote_id, bultos, peso_neto_kg, pedido_linea_id, sku_reservado_id, pedido_lineas!inner(pedido_id)')
+      .select('lote_id, almacen_id, bultos, peso_neto_kg, pedido_linea_id, sku_reservado_id, pedido_lineas!inner(pedido_id)')
       .in('almacen_id', (await cargarSalidas(supabase)).grupo(Number(emb2?.almacen_id)))
       .in('estado', ['activa', 'en_preparacion'])
       .in('pedido_lineas.pedido_id', idsPedidos)
@@ -512,7 +512,14 @@ export async function crearPacking(d: DatosPackingNuevo): Promise<Resultado> {
      * kilos si el pallet está repartido entre dos). Sin ese vínculo, el
      * despacho no sabía a qué proforma correspondía cada pallet.
      */
-    const porLote = new Map<number, { bultos: number; kg: number; lineas: Map<number, number> }>();
+    /*
+     * Dany (06/12): lo apartado puede estar en cualquier cámara de Santa
+     * Mónica. Cada pallet se precarga desde la cámara de SU reserva (095); sin
+     * eso quedaba como si estuviera en la del embarque y el despacho decía
+     * «hay 0 bultos».
+     */
+    const variosAlmacenes = await packingVariosAlmacenes();
+    const porLote = new Map<string, { lote_id: number; almacen_id: number; bultos: number; kg: number; lineas: Map<number, number> }>();
     for (const r of reservas ?? []) {
       let kg = Number(r.peso_neto_kg ?? 0);
       let bultos = Number(r.bultos ?? 0);
@@ -524,31 +531,40 @@ export async function crearPacking(d: DatosPackingNuevo): Promise<Resultado> {
         cupo.set(k, queda - kg);
       }
       const id = Number(r.lote_id);
-      const previo = porLote.get(id) ?? { bultos: 0, kg: 0, lineas: new Map<number, number>() };
+      const almacen = variosAlmacenes ? Number(r.almacen_id) : Number(emb2?.almacen_id);
+      const clave = `${id}|${almacen}`;
+      const previo = porLote.get(clave) ?? { lote_id: id, almacen_id: almacen, bultos: 0, kg: 0, lineas: new Map<number, number>() };
       previo.bultos += bultos;
       previo.kg += kg;
       previo.lineas.set(Number(r.pedido_linea_id), (previo.lineas.get(Number(r.pedido_linea_id)) ?? 0) + kg);
-      porLote.set(id, previo);
+      porLote.set(clave, previo);
+    }
+    //  Un pallet va una sola vez por packing: si lo apartado está en dos cámaras, sube el de más kilos.
+    for (const [clave, v] of [...porLote.entries()]) {
+      if ([...porLote.values()].some((o) => o !== v && o.lote_id === v.lote_id && (o.kg > v.kg || (o.kg === v.kg && o.almacen_id < v.almacen_id)))) {
+        porLote.delete(clave);
+      }
     }
 
     /*
      * Lo bloqueado por Calidad no se precarga (075): no podría salir. Se
      * avisa cuál, para que Calidad o el responsable decida.
      */
-    for (const loteId of [...porLote.keys()]) {
+    for (const [clave, { lote_id: loteId }] of [...porLote.entries()]) {
       const { data: bloqueo } = await supabase.rpc('lote_bloqueo_texto', { p_lote_id: loteId });
       if (bloqueo) {
         const { data: l } = await supabase.from('lotes').select('codigo_pallet').eq('id', loteId).maybeSingle();
         bloqueadosFuera.push(`${l?.codigo_pallet ?? loteId} (${bloqueo})`);
-        porLote.delete(loteId);
+        porLote.delete(clave);
       }
     }
 
     if (porLote.size > 0) {
       const { error: errPre } = await supabase.from('packing_lineas').insert(
-        [...porLote.entries()].map(([lote_id, v]) => ({
+        [...porLote.values()].map((v) => ({
           packing_list_id: packing.id,
-          lote_id,
+          lote_id: v.lote_id,
+          ...(variosAlmacenes ? { almacen_id: v.almacen_id } : {}),
           pedido_linea_id: [...v.lineas.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
           bultos: Math.max(1, Math.round(v.bultos)),
           peso_neto_kg: v.kg,

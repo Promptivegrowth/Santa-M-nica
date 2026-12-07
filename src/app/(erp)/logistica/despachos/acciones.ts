@@ -215,6 +215,33 @@ export async function revisarDespacho(packingListId: number): Promise<Revision |
     );
   }
 
+  /*
+   * Dany (06/12): cada pallet tiene que estar en la bodega de la que se cargó.
+   * Si no, la base lo rechaza («hay 0 bultos») y antes eso se veía recién al
+   * despachar, gastando un número DESP por intento. Se dice aquí, con dónde está.
+   */
+  if (await packingVariosAlmacenes()) {
+    const { data: deDonde } = await supabase
+      .from('packing_lineas').select('lote_id, almacen_id, bultos').eq('packing_list_id', packingListId);
+    const ids = [...new Set((deDonde ?? []).map((l) => Number(l.lote_id)))];
+    const { data: hay } = ids.length
+      ? await supabase.from('existencias').select('lote_id, almacen_id, bultos, almacenes(nombre)').in('lote_id', ids).gt('bultos', 0)
+      : { data: [] };
+    //  Con la cámara: «Santa Mónica» a secas no dice dónde buscarlo.
+    const nombreDe = (x: Record<string, unknown>) => String(uno<Record<string, unknown>>(x.almacenes)?.nombre ?? 'otra bodega');
+    for (const l of deDonde ?? []) {
+      const aqui = (hay ?? []).find((e) => Number(e.lote_id) === Number(l.lote_id) && Number(e.almacen_id) === Number(l.almacen_id));
+      if (Number(aqui?.bultos ?? 0) >= Number(l.bultos)) continue;
+      const pallet = filas.find((f) => f.lote_id === Number(l.lote_id))?.pallet ?? String(l.lote_id);
+      const otros = (hay ?? []).filter((e) => Number(e.lote_id) === Number(l.lote_id) && Number(e.almacen_id) !== Number(l.almacen_id));
+      impedimentos.push(
+        `El pallet ${pallet} se cargó desde una bodega donde tiene ${Number(aqui?.bultos ?? 0)} bultos y salen ${Number(l.bultos)}` +
+        (otros.length ? ` (está en ${otros.map((e) => `${nombreDe(e)}: ${Number(e.bultos)} bultos`).join(', ')}).` : '.') +
+        ' Quítelo del contenedor y vuelva a agregarlo desde la lista: así toma la bodega donde está.'
+      );
+    }
+  }
+
   // Estos no impiden despachar, pero conviene saberlos antes y no después.
   if (!pk.contenedor) avisos.push('No tiene número de contenedor cargado.');
   if (!pk.precinto) avisos.push('No tiene número de precinto.');
