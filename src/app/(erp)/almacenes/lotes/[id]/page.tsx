@@ -32,6 +32,7 @@ import { fecha, fechaHora, num, dinero, tm, etiquetaEstado, diasDesdeHoy } from 
 import { veCostos, rolPuedeVerRuta, type Rol } from '@/lib/navegacion';
 import { uno, campo } from '@/lib/relaciones';
 import { FormularioDictamen } from '@/components/almacenes/Dictamen';
+import type { TipoDictamen } from '@/app/(erp)/almacenes/calidad/acciones';
 import { DividirPallet } from '@/components/almacenes/DividirPallet';
 import { PasarSaldo } from '@/components/almacenes/PasarSaldo';
 import { motivosCalidad } from '@/app/(erp)/almacenes/calidad/acciones';
@@ -71,7 +72,7 @@ export default async function FichaLote(props: PageProps<'/almacenes/lotes/[id]'
   const loteId = Number(id);
 
   const supabase = await crearClienteServidor();
-  const [{ data: lote }, usuarioActual, motivos] = await Promise.all([
+  const [{ data: lote }, usuarioActual, motivos, { data: abiertos }] = await Promise.all([
     supabase
       .from('lotes')
       .select('*, plantas(nombre, codigo), sku_presentaciones(id, skus(codigo, corte, especies(nombre), formatos(nombre)), presentaciones(descripcion, peso_bulto_kg))')
@@ -79,6 +80,8 @@ export default async function FichaLote(props: PageProps<'/almacenes/lotes/[id]'
       .single(),
     obtenerUsuarioActual(),
     motivosCalidad(),
+    //  Los dictámenes que siguen abiertos: el formulario los propone para liberar (Dany, 07/12).
+    supabase.from('dictamenes_calidad').select('tipo').eq('lote_id', loteId).eq('vigente', true).neq('estado', 'liberado'),
   ]);
 
   if (!lote) notFound();
@@ -120,6 +123,7 @@ export default async function FichaLote(props: PageProps<'/almacenes/lotes/[id]'
           pallet={lote.codigo_pallet as string}
           motivos={motivos}
           puede={puedeDictaminar}
+          abiertos={[...new Set((abiertos ?? []).map((x) => x.tipo as TipoDictamen))]}
           compacto
         />
       </CabeceraPagina>

@@ -49,11 +49,15 @@ const ESTADOS: { valor: EstadoDictamen; texto: string; bloquea: boolean; consecu
   },
 ];
 
+/** «Todos los abiertos»: solo para liberar, un dictamen por cada tipo abierto. */
+const TODOS = 'todos' as const;
+
 export function FormularioDictamen({
   loteId,
   pallet,
   motivos,
   puede,
+  abiertos = [],
   compacto = false,
 }: {
   loteId: number;
@@ -61,6 +65,12 @@ export function FormularioDictamen({
   /** condiciona_venta: el motivo no bloquea, solo limita a mercado nacional (061). */
   motivos: { id: number; nombre: string; condiciona_venta?: boolean }[];
   puede: boolean;
+  /**
+   * Los tipos con un dictamen vigente que bloquea o condiciona. Un pallet puede
+   * tener tres abiertos —microbiología, cámara y producto terminado— y liberar
+   * «Calidad», que era lo que salía por defecto, no levantaba ninguno (Dany, 07/12).
+   */
+  abiertos?: TipoDictamen[];
   /** En la ficha del lote se abre con un botón; en Calidad va siempre visible. */
   compacto?: boolean;
 }) {
@@ -68,8 +78,10 @@ export function FormularioDictamen({
   const [guardando, iniciar] = useTransition();
   const [abierto, setAbierto] = useState(!compacto);
 
-  const [tipo, setTipo] = useState<TipoDictamen>('calidad');
-  const [estado, setEstado] = useState<EstadoDictamen>('observado');
+  //  Con dictámenes abiertos, lo normal es venir a liberarlos: todos de una vez.
+  const [tipo, setTipo] = useState<TipoDictamen | typeof TODOS>(
+    abiertos.length > 1 ? TODOS : abiertos[0] ?? 'calidad');
+  const [estado, setEstado] = useState<EstadoDictamen>(abiertos.length ? 'liberado' : 'observado');
   const [motivoId, setMotivoId] = useState<number | null>(null);
   const [motivoTexto, setMotivoTexto] = useState('');
   const [sustento, setSustento] = useState('');
@@ -97,18 +109,24 @@ export function FormularioDictamen({
     evento.preventDefault();
     setAviso(null);
     iniciar(async () => {
-      //  Un corte de red vuelve como un aviso más y no borra lo escrito.
-      const r = await accionSegura(() => registrarDictamen({
-        lote_id: loteId,
-        tipo,
-        estado,
-        //  Al liberar no se manda el motivo de bloqueo que haya quedado elegido
-        //  de antes (el campo ni se ve).
-        motivo_id: meta.bloquea ? motivoId : null,
-        motivo_texto: meta.bloquea ? (motivoTexto || null) : null,
-        sustento_url: sustento || null,
-        observaciones: observaciones || null,
-      }));
+      //  «Todos los abiertos»: uno por tipo; el último mensaje dice cómo quedó el pallet.
+      const tipos = tipo === TODOS ? abiertos : [tipo];
+      let r: Awaited<ReturnType<typeof registrarDictamen>> = { ok: false, mensaje: 'No hay dictámenes abiertos.' };
+      for (const t of tipos) {
+        //  Un corte de red vuelve como un aviso más y no borra lo escrito.
+        r = await accionSegura(() => registrarDictamen({
+          lote_id: loteId,
+          tipo: t,
+          estado,
+          //  Al liberar no se manda el motivo de bloqueo que haya quedado elegido
+          //  de antes (el campo ni se ve).
+          motivo_id: meta.bloquea ? motivoId : null,
+          motivo_texto: meta.bloquea ? (motivoTexto || null) : null,
+          sustento_url: sustento || null,
+          observaciones: observaciones || null,
+        }));
+        if (!r.ok) break;
+      }
       setAviso({ tipo: r.ok ? 'ok' : 'mal', texto: r.mensaje });
       if (r.ok) {
         setMotivoTexto(''); setSustento(''); setObservaciones(''); setMotivoId(null);
@@ -160,15 +178,29 @@ export function FormularioDictamen({
       <div className="form-rejilla">
         <label className="form-campo">
           <span>Tipo de dictamen</span>
-          <select className="campo" value={tipo} onChange={(e) => setTipo(e.target.value as TipoDictamen)}>
-            {TIPOS.map((t) => <option key={t.valor} value={t.valor}>{t.texto}</option>)}
+          <select className="campo" value={tipo} onChange={(e) => setTipo(e.target.value as TipoDictamen | typeof TODOS)}>
+            {abiertos.length > 1 && estado === 'liberado' && (
+              <option value={TODOS}>Todos los abiertos ({abiertos.length})</option>
+            )}
+            {TIPOS.map((t) => (
+              <option key={t.valor} value={t.valor}>{t.texto}{abiertos.includes(t.valor) ? ' · abierto' : ''}</option>
+            ))}
           </select>
-          <small>{TIPOS.find((t) => t.valor === tipo)?.ayuda}</small>
+          <small>
+            {abiertos.length
+              ? `Abiertos: ${abiertos.map((a) => TIPOS.find((t) => t.valor === a)?.texto).join(', ')}. Para que el pallet quede libre hay que liberarlos todos.`
+              : TIPOS.find((t) => t.valor === tipo)?.ayuda}
+          </small>
         </label>
 
         <label className="form-campo">
           <span>Resultado</span>
-          <select className="campo" value={estado} onChange={(e) => setEstado(e.target.value as EstadoDictamen)}>
+          <select className="campo" value={estado} onChange={(e) => {
+            const nuevo = e.target.value as EstadoDictamen;
+            setEstado(nuevo);
+            //  Bloquear se hace tipo por tipo: «Todos los abiertos» es solo para liberar.
+            if (nuevo !== 'liberado' && tipo === TODOS) setTipo(abiertos[0] ?? 'calidad');
+          }}>
             {ESTADOS.map((e) => <option key={e.valor} value={e.valor}>{e.texto}</option>)}
           </select>
         </label>

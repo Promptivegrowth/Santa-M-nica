@@ -28,7 +28,7 @@ import {
   AVISO_COMPLETA, COLUMNAS_INGRESO, COLUMNAS_VISIBLES, MOTIVOS_INGRESO, TITULO_COLUMNA, TEXTO_ESTADO_FILA, TEXTO_ESTADO_IMPORTACION,
   type ErrorColumna, type EstadoFila,
 } from '../columnas';
-import { corregirFilaIngreso, descartarFilaIngreso, dejarListaParaValidar, validarYRegistrar } from '../acciones';
+import { corregirFilaIngreso, descartarFilaIngreso, dejarListaParaValidar, reintentarFilaIngreso, validarYRegistrar } from '../acciones';
 
 export type FilaRevision = {
   id: number;
@@ -273,6 +273,10 @@ export function RevisionIngresos({
                   <td>
                     {['valida', 'con_error', 'fallida'].includes(f.estado) && (
                       <span style={{ display: 'inline-flex', gap: '.3rem', flexWrap: 'nowrap' }}>
+                        {f.estado === 'fallida' && (
+                          <button type="button" className="btn btn-secundario btn-chico" data-accion="reintentar-fila" disabled={trabajando}
+                                  onClick={() => hacer(() => reintentarFilaIngreso(f.id))}>Reintentar</button>
+                        )}
                         <button type="button" className="btn btn-sutil btn-chico" data-accion="corregir-fila" disabled={trabajando}
                                 onClick={() => { setEditando(f.id); setAviso(null); }}>
                           <Icono nombre="editar" tamano={13} /> Corregir

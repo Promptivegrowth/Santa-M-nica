@@ -197,6 +197,36 @@ export async function descartarFilaIngreso(filaId: number, descartar: boolean): 
   };
 }
 
+/**
+ * Una fila que «No se registró» al validar (el pallet estaba en un packing,
+ * por ejemplo) se quedaba así para siempre: la importación ya estaba validada
+ * y nada la volvía a la cola (Dany, 07/12). Resuelto lo que la frenó, se
+ * revisa otra vez y, si está lista, «Validar y registrar» la toma.
+ */
+export async function reintentarFilaIngreso(filaId: number): Promise<Resultado> {
+  const permiso = await autorizar(PUEDEN_INGRESAR, 'corregir importaciones de ingresos');
+  if (permiso.error) return { ok: false, mensaje: permiso.error };
+
+  const supabase = await crearClienteServidor();
+  const f = await filaEditable(supabase, filaId);
+  if (f.error) return { ok: false, mensaje: f.error };
+
+  const { data: upd, error } = await supabase
+    .from('importaciones_excel_filas')
+    .update({ estado: 'con_error', resultado: null, actualizado_en: new Date().toISOString() })
+    .eq('id', filaId).eq('estado', 'fallida').select('id');
+  if (error || !upd?.length) return { ok: false, mensaje: traducirErrorBase(error, { que: 'reintentar la fila', quien: PUEDEN_INGRESAR }) };
+
+  const importacionId = Number(f.fila!.importacion_id);
+  const r = await revisarImportacion(supabase, importacionId, new Set([filaId]));
+  if (!r.ok) return r;
+  refrescar(importacionId);
+  const { data: ahora } = await supabase.from('importaciones_excel_filas').select('estado').eq('id', filaId).maybeSingle();
+  return ahora?.estado === 'valida'
+    ? { ok: true, id: filaId, mensaje: `Fila ${f.fila!.fila} lista otra vez: pulse «Validar y registrar» para registrarla.` }
+    : { ok: false, mensaje: `La fila ${f.fila!.fila} sigue con error: mire el motivo en la tabla.` };
+}
+
 /* ==========================================================================
    3 · DEJAR LISTA PARA VALIDAR
    ========================================================================== */
