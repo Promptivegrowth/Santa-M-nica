@@ -38,8 +38,9 @@ export default async function PaginaRevisionIngresos(props: PageProps<'/almacene
   /* Lo que estaba mal puede haber dejado de estarlo (o al revés): el stock
      cambia, y una regla nueva —completar un pallet que ya está en cámara,
      092— vale también para lo que se subió antes. Se revisa al abrir. */
-  const { data: tipo } = await supabase.from('importaciones_excel').select('tipo').eq('id', Number(id)).maybeSingle();
-  if (tipo?.tipo === 'ingresos') await revisarImportacion(supabase, Number(id));
+  const { data: tipo } = await supabase.from('importaciones_excel').select('tipo, estado').eq('id', Number(id)).maybeSingle();
+  //  Validada = se está registrando o ya se registró: revisarla ahí volvía a encolar filas (07/12).
+  if (tipo?.tipo === 'ingresos' && tipo.estado !== 'validada') await revisarImportacion(supabase, Number(id));
   const [{ data: imp }, { data: filas }, cat] = await Promise.all([
     supabase
       .from('importaciones_excel')

@@ -23,6 +23,7 @@ import {
   type ClienteBase, type ContextoTraslado, type LineaTraslado,
 } from '../registro';
 import type { ErrorColumna, EstadoFila } from '../../ingresos/importar/columnas';
+import { guardarRevision } from '../../ingresos/importar/revision';
 
 export type BodegaT = { id: number; nombre: string; codigo: string; activo: boolean };
 
@@ -199,13 +200,7 @@ export async function revisarImportacionTraslados(supabase: ClienteBase, importa
   if (error) return { ok: false as const, mensaje: 'No se pudieron leer las filas de la importación.' };
   const lista = (filas ?? []) as unknown as FilaGuardadaT[];
   const ctx = await cargarContextoImport(supabase, lista.map((f) => f.datos.codigo_pallet ?? ''));
-  const cambiadas = revisarConjuntoTraslados(lista, ctx, forzar);
-  if (cambiadas.length) {
-    const { error: e2 } = await supabase.from('importaciones_excel_filas').upsert(cambiadas.map((f) => ({
-      id: f.id, importacion_id: f.importacion_id, fila: f.fila, datos: f.datos, errores: f.errores,
-      estado: f.estado, resultado: f.resultado, actualizado_en: new Date().toISOString(),
-    })));
-    if (e2) return { ok: false as const, mensaje: 'No se pudo guardar la revisión de las filas. Vuelva a intentarlo.' };
-  }
-  return { ok: true as const };
+  //  Solo en las filas que siguen como se leyeron: una tanda puede estar registrándolas (07/12).
+  const leido = new Map(lista.map((f) => [f.id, String(f.estado)]));
+  return guardarRevision(supabase, revisarConjuntoTraslados(lista, ctx, forzar), leido);
 }

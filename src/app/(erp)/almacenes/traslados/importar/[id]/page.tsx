@@ -32,8 +32,9 @@ export default async function PaginaRevisionTraslados(props: PageProps<'/almacen
   /* Lo que estaba mal puede haber dejado de estarlo: el stock cambia, y una
      regla nueva —lo apartado viaja con su reserva, 097— vale también para lo
      que se subió antes. Se revisa al abrir, como en ingresos (Dany 30/11). */
-  const { data: tipo } = await supabase.from('importaciones_excel').select('tipo').eq('id', Number(id)).maybeSingle();
-  if (tipo?.tipo === 'traslados') await revisarImportacionTraslados(supabase, Number(id));
+  const { data: tipo } = await supabase.from('importaciones_excel').select('tipo, estado').eq('id', Number(id)).maybeSingle();
+  //  Validada = se está registrando o ya se registró: revisarla ahí volvía a encolar filas (07/12).
+  if (tipo?.tipo === 'traslados' && tipo.estado !== 'validada') await revisarImportacionTraslados(supabase, Number(id));
   const [{ data: imp }, { data: filas }, { data: bodegas }] = await Promise.all([
     supabase.from('importaciones_excel')
       .select('id, tipo, archivo, estado, creado_en, enviada_en, procesado_en, autor:usuarios!importaciones_excel_creado_por_fkey(nombre), enviador:usuarios!importaciones_excel_enviada_por_fkey(nombre), validador:usuarios!importaciones_excel_procesado_por_fkey(nombre)')

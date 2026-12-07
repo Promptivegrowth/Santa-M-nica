@@ -663,15 +663,29 @@ export async function revisarImportacion(
   const lista = (filas ?? []) as unknown as FilaGuardada[];
   const cat = await cargarCatalogoIngresos(supabase);
   const ctx = await contextoDeFilas(supabase, lista, cat);
+  const leido = new Map(lista.map((f) => [f.id, f.estado]));
   const cambiadas = revisarConjunto(lista, cat, ctx, forzar);
-  if (cambiadas.length) {
-    const { error: e2 } = await supabase.from('importaciones_excel_filas').upsert(
-      cambiadas.map((f) => ({
-        id: f.id, importacion_id: f.importacion_id, fila: f.fila, datos: f.datos,
-        errores: f.errores, estado: f.estado, resultado: f.resultado, actualizado_en: new Date().toISOString(),
-      }))
-    );
-    if (e2) return { ok: false, mensaje: 'No se pudo guardar la revisión de las filas. Vuelva a intentarlo.' };
+  return guardarRevision(supabase, cambiadas, leido);
+}
+
+/**
+ * Guarda lo revisado SOLO en las filas que siguen como se leyeron (Dany 07/12).
+ * Mientras «Validar y registrar» avanza por tandas, la pantalla se refresca y
+ * vuelve a revisar: si guardaba a ciegas, devolvía a «válida» una fila que la
+ * tanda acababa de registrar, y la siguiente tanda la registraba otra vez
+ * (pallets completados hasta 8 veces).
+ */
+export async function guardarRevision(
+  supabase: ClienteBase,
+  cambiadas: { id: number; errores: unknown; estado: string; resultado: string | null }[],
+  leido: Map<number, string>
+): Promise<{ ok: true } | { ok: false; mensaje: string }> {
+  for (let i = 0; i < cambiadas.length; i += 20) {
+    const res = await Promise.all(cambiadas.slice(i, i + 20).map((f) =>
+      supabase.from('importaciones_excel_filas')
+        .update({ errores: f.errores, estado: f.estado, resultado: f.resultado, actualizado_en: new Date().toISOString() })
+        .eq('id', f.id).eq('estado', leido.get(f.id) ?? f.estado)));
+    if (res.some((r) => r.error)) return { ok: false, mensaje: 'No se pudo guardar la revisión de las filas. Vuelva a intentarlo.' };
   }
   return { ok: true };
 }

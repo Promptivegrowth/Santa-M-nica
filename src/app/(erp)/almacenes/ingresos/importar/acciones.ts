@@ -313,7 +313,7 @@ export async function validarYRegistrar(importacionId: number): Promise<Resultad
     if (cambio.estado === 'registrada' || cambio.estado === 'programada') ctx.existentes.add(normalizarCodigo(interp.datos.codigo_pallet));
 
     await supabase.from('importaciones_excel_filas')
-      .update({ ...cambio, actualizado_en: new Date().toISOString() }).eq('id', f.id);
+      .update({ ...cambio, actualizado_en: new Date().toISOString() }).eq('id', f.id).eq('estado', 'procesando');
   }
 
   const { count: pendientes } = await supabase.from('importaciones_excel_filas')
