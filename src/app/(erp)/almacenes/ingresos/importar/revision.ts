@@ -399,6 +399,8 @@ export type FilaInterpretada = {
   datos: DatosIngreso;
   /** Si la fila es un ingreso programado, cuándo llega. */
   fechaLlegada: string | null;
+  /** MOTIVO INGRESO = TRASLADO ALM TERCERO: entra de un tercero, no de otro almacén del sistema. */
+  traslado?: boolean;
   errores: ErrorColumna[];
 };
 
@@ -410,18 +412,19 @@ const pistasDe = (v: Record<string, string>): PistasProducto => ({
  * 087 · Su MOTIVO INGRESO → origen y proceso del ingreso. PRIMER PROCESO (o
  * vacío) es producción propia; MAQUILA, producción por maquila; COMPRA, un
  * producto comprado. REPROCESO, REEMPAQUE, REIMPORTACIÓN y M.C PRIMER PROCESO
- * entran como producción y el motivo queda escrito en el pallet. Un traslado
- * no es un ingreso: tiene su propio registro, con su triple firma.
+ * entran como producción y el motivo queda escrito en el pallet.
+ * Dany (10/12): TRASLADO ALM TERCERO es producto que llega de un almacén o
+ * planta que el sistema no maneja: para el sistema es un pallet nuevo, y
+ * entra igual que REPROCESO. Si el pallet ya está en el sistema, revisarFila()
+ * dice que es un traslado entre almacenes (Stock › Traslados).
  */
 function leerMotivo(t: string): {
-  origen: DatosIngreso['origen_ingreso']; proceso: DatosIngreso['proceso']; nota: string; error?: string;
+  origen: DatosIngreso['origen_ingreso']; proceso: DatosIngreso['proceso']; nota: string; traslado?: boolean; error?: string;
 } {
   const x = normalizarTexto(t);
   const propio = { origen: 'produccion' as const, proceso: 'propia' as const, nota: '' };
   if (!x) return propio;
-  if (/traslado/.test(x)) {
-    return { ...propio, origen: '', error: `«${t}» no es un ingreso: los traslados se registran en Stock › Traslados (a mano o con su plantilla).` };
-  }
+  if (/traslado/.test(x)) return { ...propio, traslado: true, nota: `MOTIVO INGRESO: ${t.trim().toUpperCase()}` };
   if (/^compra/.test(x)) return { ...propio, origen: 'compras' };
   if (/maquila/.test(x)) return { ...propio, proceso: 'maquila' };
   if (/^primer proceso$/.test(x)) return propio;
@@ -524,7 +527,7 @@ export function interpretarFila(v: Record<string, string>, cat: CatalogoIngresos
     proveedor: v.proveedor?.trim() || null,
   };
 
-  return { datos, fechaLlegada, errores };
+  return { datos, fechaLlegada, traslado: motivo.traslado, errores };
 }
 
 /**
@@ -538,7 +541,21 @@ export function revisarFila(f: FilaInterpretada, ctx: ContextoIngreso): ErrorCol
   const ya = new Set(errores.map((e) => e.columna));
   //  Dany (24/11): si el pallet ya está en cámara con el mismo producto, esta
   //  fila es la parte que lo completa (092), no un pallet repetido.
-  const completa = palletACompletar(f.datos, ctx);
+  let completa = palletACompletar(f.datos, ctx);
+  /* Dany (10/12): un TRASLADO ALM TERCERO entra como pallet nuevo. Si ese
+     pallet ya está en el sistema, no viene de un tercero: es un traslado entre
+     almacenes, y sumarlo aquí duplicaría el stock. */
+  const codigoTraslado = normalizarCodigo(f.datos.codigo_pallet);
+  if (f.traslado && !ya.has('codigo_pallet') && (completa || ctx.existentes.has(codigoTraslado))) {
+    const donde = completa?.donde ?? ctx.enCamara.find((p) => p.codigo === codigoTraslado)?.donde;
+    errores.push({
+      columna: 'codigo_pallet',
+      mensaje: `El pallet ${completa?.codigo ?? codigoTraslado} ya está en el sistema${donde ? ` (en ${donde})` : ''}: ` +
+        'si lo movió de ese almacén, es un traslado y se registra en Stock › Traslados. Si es otro pallet, cámbiele el N°PALLET.',
+    });
+    ya.add('codigo_pallet');
+    completa = null;
+  }
   if (completa && f.fechaLlegada) {
     errores.push({
       columna: 'llega_el',

@@ -28,7 +28,7 @@ import type { ColumnaPlantilla } from '@/lib/importacionExcel';
 export const HOJA_INGRESOS = 'Ingresos';
 
 /** Su columna MOTIVO INGRESO: los motivos que son un ingreso a cámara. */
-export const MOTIVOS_INGRESO = ['PRIMER PROCESO', 'M.C PRIMER PROCESO', 'REPROCESO', 'REEMPAQUE', 'REIMPORTACIÓN', 'MAQUILA', 'COMPRA'];
+export const MOTIVOS_INGRESO = ['PRIMER PROCESO', 'M.C PRIMER PROCESO', 'REPROCESO', 'REEMPAQUE', 'REIMPORTACIÓN', 'TRASLADO ALM TERCERO', 'MAQUILA', 'COMPRA'];
 
 export const COLUMNAS_INGRESO: ColumnaPlantilla[] = [
   { clave: 'fecha_produccion', titulo: 'FECHA DE PRODUCCIÓN', obligatoria: true, ancho: 13, tipo: 'fecha',
@@ -66,7 +66,7 @@ export const COLUMNAS_INGRESO: ColumnaPlantilla[] = [
     ayuda: 'De la lista (SANTA MONICA, SERVIS CHIROQUE, SERVIS CELTA…). Sirve para rastrear un problema hasta la línea que lo produjo.' },
   { clave: 'motivo', titulo: 'MOTIVO INGRESO', ancho: 16, tipo: 'texto', alias: ['Motivo de ingreso'],
     ayuda: 'PRIMER PROCESO, REPROCESO, REEMPAQUE, MAQUILA, COMPRA… (lista). Vacío: PRIMER PROCESO. MAQUILA queda como producción por maquila; COMPRA, como producto comprado (pide el proveedor). ' +
-      'Un TRASLADO ALM TERCERO no es un ingreso: se registra en Stock › Traslados.' },
+      'TRASLADO ALM TERCERO (llega de un almacén o planta que el sistema no maneja) entra como pallet nuevo; si el pallet ya está en el sistema, es un traslado y va en Stock › Traslados.' },
   { clave: 'planta', titulo: 'PLANTA', ancho: 14, tipo: 'texto', alias: ['Planta'],
     ayuda: 'De la lista.' },
   { clave: 'proveedor', titulo: 'PROVEEDOR (si es compra)', ancho: 22, tipo: 'texto', alias: ['Proveedor (si es compra)', 'Proveedor'],
