@@ -47,8 +47,8 @@ function esRutaPortal(ruta: string) {
  *  SERVICIO SUSPENDIDO (18/12/2026)
  * ----------------------------------------------------------------------------
  *  Mientras esté en `true`, NADIE entra: ni al ERP (cualquier rol) ni al
- *  portal de clientes. Toda petición recibe el panel «Servicio suspendido»
- *  (con el logo y nada más) antes de tocar la sesión o la base de datos.
+ *  portal de clientes. Toda petición recibe un panel con el logo y «Error 404»
+ *  (nada más, sin mencionar la suspensión) antes de tocar la sesión o la base de datos.
  *
  *  A quien tenía la sesión abierta se le borran las cookies de sesión (las
  *  de Supabase y la del portal), así que queda fuera y, al reactivar, tendrá
@@ -67,7 +67,7 @@ const PAGINA_SUSPENDIDO = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Servicio suspendido</title>
+<title>404</title>
 <style>
   body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
          background: #f1f5f9; color: #0f172a; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -80,14 +80,14 @@ const PAGINA_SUSPENDIDO = `<!doctype html>
 <body>
 <main>
   <img src="/logo.png" alt="Santa Mónica">
-  <h1>Servicio suspendido</h1>
+  <h1>Error 404</h1>
 </main>
 </body>
 </html>`;
 
 function respuestaSuspendido(request: NextRequest) {
   const respuesta = new NextResponse(PAGINA_SUSPENDIDO, {
-    status: 503,
+    status: 404,
     headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/html; charset=utf-8' },
   });
   for (const { name } of request.cookies.getAll()) {
