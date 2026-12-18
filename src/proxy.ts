@@ -47,8 +47,8 @@ function esRutaPortal(ruta: string) {
  *  SERVICIO SUSPENDIDO (18/12/2026)
  * ----------------------------------------------------------------------------
  *  Mientras esté en `true`, NADIE entra: ni al ERP (cualquier rol) ni al
- *  portal de clientes. Toda petición recibe un 404 pelado, sin ningún aviso,
- *  antes de tocar la sesión o la base de datos.
+ *  portal de clientes. Toda petición recibe el panel «Servicio suspendido»
+ *  (con el logo y nada más) antes de tocar la sesión o la base de datos.
  *
  *  A quien tenía la sesión abierta se le borran las cookies de sesión (las
  *  de Supabase y la del portal), así que queda fuera y, al reactivar, tendrá
@@ -61,10 +61,34 @@ function esRutaPortal(ruta: string) {
  */
 const SERVICIO_SUSPENDIDO = true;
 
+const PAGINA_SUSPENDIDO = `<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Servicio suspendido</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+         background: #f1f5f9; color: #0f172a; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { width: 100%; max-width: 400px; margin: 16px; padding: 44px 32px; background: #fff; border-radius: 12px;
+         box-shadow: 0 1px 3px rgba(15, 23, 42, .12); text-align: center; }
+  img { max-width: 170px; max-height: 90px; margin-bottom: 24px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0; }
+</style>
+</head>
+<body>
+<main>
+  <img src="/logo.png" alt="Santa Mónica">
+  <h1>Servicio suspendido</h1>
+</main>
+</body>
+</html>`;
+
 function respuestaSuspendido(request: NextRequest) {
-  const respuesta = new NextResponse('404 Not Found', {
-    status: 404,
-    headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8' },
+  const respuesta = new NextResponse(PAGINA_SUSPENDIDO, {
+    status: 503,
+    headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/html; charset=utf-8' },
   });
   for (const { name } of request.cookies.getAll()) {
     if (name.startsWith('sb-') || name.startsWith('sm_portal')) {
