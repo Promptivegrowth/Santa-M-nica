@@ -42,8 +42,67 @@ function esRutaPortal(ruta: string) {
   return ruta === '/portal' || ruta.startsWith('/portal/');
 }
 
+/*
+ * ----------------------------------------------------------------------------
+ *  SERVICIO SUSPENDIDO (18/12/2026)
+ * ----------------------------------------------------------------------------
+ *  Mientras esté en `true`, NADIE entra: ni al ERP (cualquier rol) ni al
+ *  portal de clientes. Toda petición recibe la pantalla de aviso (o un error
+ *  503 si es una API) antes de tocar la sesión o la base de datos.
+ *
+ *  No se borra ni se cambia ningún dato: es solo la puerta cerrada.
+ *
+ *  PARA REACTIVAR: poner `false` aquí y subir el cambio. Nada más.
+ *  En desarrollo se puede saltar con SERVICIO_SUSPENDIDO=no en .env.local.
+ */
+const SERVICIO_SUSPENDIDO = true;
+
+const PAGINA_SUSPENDIDO = `<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Sistema fuera de servicio</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+         background: #f1f5f9; color: #0f172a; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 440px; margin: 16px; padding: 40px 32px; background: #fff; border-radius: 12px;
+         box-shadow: 0 1px 3px rgba(15, 23, 42, .12); text-align: center; }
+  img { max-width: 160px; max-height: 80px; margin-bottom: 20px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  p { font-size: 15px; line-height: 1.5; margin: 0; color: #475569; }
+</style>
+</head>
+<body>
+<main>
+  <img src="/logo.png" alt="">
+  <h1>Sistema temporalmente fuera de servicio</h1>
+  <p>Por favor, contacte al administrador.</p>
+</main>
+</body>
+</html>`;
+
+function respuestaSuspendido(request: NextRequest) {
+  const cabeceras = { 'Cache-Control': 'no-store' };
+  if (request.nextUrl.pathname.startsWith('/api/')) {
+    return NextResponse.json(
+      { error: 'Sistema temporalmente fuera de servicio. Contacte al administrador.' },
+      { status: 503, headers: cabeceras }
+    );
+  }
+  return new NextResponse(PAGINA_SUSPENDIDO, {
+    status: 503,
+    headers: { ...cabeceras, 'Content-Type': 'text/html; charset=utf-8' },
+  });
+}
+
 export async function proxy(request: NextRequest) {
-  const host = (request.headers.get('host') ?? '')
+  if (SERVICIO_SUSPENDIDO && process.env.SERVICIO_SUSPENDIDO !== 'no') {
+    return respuestaSuspendido(request);
+  }
+
+  const host =(request.headers.get('host') ?? '')
     .split(':')[0].toLowerCase();
   const rutaPedida = request.nextUrl.pathname;
 
