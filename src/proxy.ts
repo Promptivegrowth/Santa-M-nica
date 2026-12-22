@@ -59,7 +59,7 @@ function esRutaPortal(ruta: string) {
  *  PARA REACTIVAR: poner `false` aquí y subir el cambio. Nada más.
  *  En desarrollo se puede saltar con SERVICIO_SUSPENDIDO=no en .env.local.
  */
-const SERVICIO_SUSPENDIDO = true;
+const SERVICIO_SUSPENDIDO = false;
 
 const PAGINA_SUSPENDIDO = `<!doctype html>
 <html lang="es">
