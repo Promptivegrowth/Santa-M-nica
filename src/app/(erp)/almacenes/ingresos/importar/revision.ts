@@ -572,12 +572,17 @@ export function revisarFila(f: FilaInterpretada, ctx: ContextoIngreso): ErrorCol
     : undefined;
   if (otro) {
     const fila = ctx.nombres.get(Number(f.datos.sku_presentacion_id)) || 'otro producto';
-    errores.push({
-      columna: 'codigo_pallet',
-      mensaje: `El pallet ${otro.codigo} ya está en ${otro.donde} con ${otro.bultos} bultos de ${otro.producto}, pero esta fila trae ` +
+    /* Dany (26/12): si el otro no está en cámara sino más arriba en el MISMO
+       archivo (anotarEnCamara lo anota con -fila), se dice así: «ya está en
+       Santa Mónica» hacía buscar en el stock un pallet que no existe. */
+    const mensaje = otro.lote_id < 0
+      ? `La fila ${-otro.lote_id} de este mismo archivo ya trae el pallet ${otro.codigo} con ${otro.bultos} bultos de ${otro.producto}, ` +
+        `y esta fila lo trae con ${fila}. Un pallet es un solo producto: si es la parte que lo completa, corrija el CODIGO, la ` +
+        'PRESENTACION o el TIPO DE CONGELAMIENTO para que coincidan. Si son dos pallets distintos, uno de los dos lleva mal el N°PALLET: corríjalo.'
+      : `El pallet ${otro.codigo} ya está en ${otro.donde} con ${otro.bultos} bultos de ${otro.producto}, pero esta fila trae ` +
         `${fila}. Un pallet es un solo producto: si esta fila es la parte que lo completa, corrija el CODIGO, la PRESENTACION ` +
-        'o el TIPO DE CONGELAMIENTO para que coincidan y se sumará al pallet. Si es otro pallet, cámbiele el N°PALLET.',
-    });
+        'o el TIPO DE CONGELAMIENTO para que coincidan y se sumará al pallet. Si es otro pallet, cámbiele el N°PALLET.';
+    errores.push({ columna: 'codigo_pallet', mensaje });
     ya.add('codigo_pallet');
   }
   for (const p of revisarIngreso(f.datos, ctx, { fechaLlegada: f.fechaLlegada })) {
