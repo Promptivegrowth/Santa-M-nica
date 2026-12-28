@@ -233,7 +233,7 @@ export function RevisionTraslados({
                         {f.errores.map((e, i) => <li key={i} data-columna={e.columna}><b>{TITULO_COLUMNA_TRASLADO[e.columna] ?? e.columna}:</b> {e.mensaje}</li>)}
                       </ul>
                     )}
-                    {f.resultado && <span style={{ color: f.estado === 'registrada' ? 'var(--tinta-2)' : 'var(--critico)' }}>{f.resultado} </span>}
+                    {f.resultado && <span style={{ color: f.estado === 'registrada' ? 'var(--tinta-2)' : f.estado === 'valida' ? 'var(--ok)' : 'var(--critico)' }}>{f.resultado} </span>}
                     {f.traslado_id && (
                       <Link href={`/almacenes/traslados/${f.traslado_id}`} className="enlace-dato" data-enlace="traslado">Ver {f.traslado ?? 'el traslado'}</Link>
                     )}

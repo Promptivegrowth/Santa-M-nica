@@ -13,11 +13,19 @@
  *  079 · Son traslados YA HECHOS: la fecha es obligatoria, de hoy hacia
  *  atrás y no antes de que el pallet se produjera; la guía va con su fila.
  *
+ *  Dany 27/12 · Un pallet armado en dos fechas viene en dos filas con el
+ *  código de cada día (AL K03 26 34190 = 16 y AL K05 26 34190 = 44), pero
+ *  el ERP lo tiene como un solo pallet: al ingresar la parte del día 5 se
+ *  completó el del día 3 (pallet_completar). El código que ya no existe se
+ *  busca por su número (palletPartes) y las filas que caen en el mismo
+ *  pallet se trasladan juntas, como una sola línea con la suma.
+ *
  *  No es una acción del servidor: la llaman las acciones de importación.
  * ============================================================================
  */
 import { normalizarTexto, leerNumero, leerFecha } from '@/lib/importacionExcel';
 import { hoyEnLima } from '@/lib/fechas';
+import { numeroDePallet } from '@/lib/palletPartes';
 import {
   cargarContextoTraslado, problemaLinea, kgPorBulto,
   type ClienteBase, type ContextoTraslado, type LineaTraslado,
@@ -34,6 +42,8 @@ export type ContextoImportTraslado = ContextoTraslado & {
   lotes: Map<string, number[]>;
   /** Lote → su fecha de producción (AAAA-MM-DD): un traslado no puede ser anterior. */
   produccion: Map<number, string>;
+  /** Código del Excel que no existe tal cual → los códigos del sistema con su mismo número. */
+  alias: Map<string, string[]>;
 };
 
 export const normalizarCodigo = (c: string) => String(c ?? '').trim().toUpperCase();
@@ -50,6 +60,19 @@ export async function cargarContextoImport(supabase: ClienteBase, codigos: strin
       if (l.fecha_produccion) produccion.set(Number(l.id), String(l.fecha_produccion).slice(0, 10));
     }
   }
+  /* El código que no existe tal cual puede ser la parte de otro día de un
+     pallet que el sistema ya unió: se busca por su número (Dany 27/12). */
+  const alias = new Map<string, string[]>();
+  for (const c of unicos.filter((x) => !lotes.has(x)).slice(0, 100)) {
+    const num = numeroDePallet(c);
+    if (!num) continue;
+    const { data } = await supabase.from('lotes').select('id, codigo_pallet, fecha_produccion').like('codigo_pallet', `% ${num}`);
+    const mismos = (data ?? []).filter((l) => numeroDePallet(String(l.codigo_pallet)) === num);
+    if (!mismos.length) continue;
+    lotes.set(c, mismos.map((l) => Number(l.id)));
+    alias.set(c, [...new Set(mismos.map((l) => normalizarCodigo(String(l.codigo_pallet))))]);
+    for (const l of mismos) if (l.fecha_produccion) produccion.set(Number(l.id), String(l.fecha_produccion).slice(0, 10));
+  }
   const [{ data: bodegas }, ctx] = await Promise.all([
     supabase.from('almacenes').select('id, nombre, codigo, activo').order('orden').order('nombre'),
     cargarContextoTraslado(supabase, [...lotes.values()].flat()),
@@ -59,6 +82,7 @@ export async function cargarContextoImport(supabase: ClienteBase, codigos: strin
     hoy: hoyEnLima(),
     lotes,
     produccion,
+    alias,
     bodegas: (bodegas ?? []).map((b) => ({ id: Number(b.id), nombre: String(b.nombre), codigo: String(b.codigo), activo: Boolean(b.activo) })),
   };
 }
@@ -122,6 +146,8 @@ export function interpretarFilaTraslado(v: Record<string, string>, ctx: Contexto
         mal('codigo_pallet', donde.length
           ? `El pallet ${codigo} no está en ${nombre(origen)}: está en ${[...new Set(donde)].join(', ')}.`
           : `El pallet ${codigo} no tiene stock en ninguna bodega.`);
+      } else if (enOrigen.length > 1 && ctx.alias.has(codigo)) {
+        mal('codigo_pallet', `No existe el pallet ${codigo} y en ${nombre(origen)} hay ${enOrigen.length} con su número (${ctx.alias.get(codigo)!.join(', ')}): ponga el código de la hoja «Pallets disponibles».`);
       } else if (enOrigen.length > 1) {
         mal('codigo_pallet', `Hay ${enOrigen.length} pallets con el código ${codigo} en ${nombre(origen)}: trasládelos desde «Nuevo traslado», donde se distinguen.`);
       } else {
@@ -176,21 +202,96 @@ export function revisarConjuntoTraslados(filas: FilaGuardadaT[], ctx: ContextoIm
     const c = normalizarCodigo(f.datos.codigo_pallet ?? '');
     if (c && !primera.has(c)) primera.set(c, f.fila);
   }
-  const cambiadas: FilaGuardadaT[] = [];
-  for (const f of filas) {
-    if (!['valida', 'con_error'].includes(f.estado) && !forzar.has(f.id)) continue;
-    const { errores } = interpretarFilaTraslado(f.datos, ctx);
+  const revisar = filas.filter((f) => ['valida', 'con_error'].includes(f.estado) || forzar.has(f.id));
+  const items = revisar.map((f) => {
+    const i = interpretarFilaTraslado(f.datos, ctx);
     const c = normalizarCodigo(f.datos.codigo_pallet ?? '');
     const pri = primera.get(c);
-    if (c && pri !== undefined && pri !== f.fila && !errores.some((e) => e.columna === 'codigo_pallet')) {
-      errores.unshift({ columna: 'codigo_pallet', mensaje: `El pallet ${c} ya aparece en la fila ${pri} de este archivo: cada pallet va una sola vez.` });
+    if (c && pri !== undefined && pri !== f.fila && !i.errores.some((e) => e.columna === 'codigo_pallet')) {
+      i.errores.unshift({ columna: 'codigo_pallet', mensaje: `El pallet ${c} ya aparece en la fila ${pri} de este archivo: cada pallet va una sola vez.` });
     }
+    return { f, i };
+  });
+  const partes = unirPartesDelPallet(items, ctx);
+  const cambiadas: FilaGuardadaT[] = [];
+  for (const { f, i } of items) {
+    const errores = partes.errores.get(f) ?? i.errores;
     const estado: EstadoFila = errores.length ? 'con_error' : 'valida';
-    if (estado !== f.estado || JSON.stringify(errores) !== JSON.stringify(f.errores) || forzar.has(f.id)) {
-      cambiadas.push({ ...f, errores, estado, resultado: forzar.has(f.id) ? null : f.resultado });
+    const previo = forzar.has(f.id) || f.resultado?.startsWith(AVISO_PARTES) ? null : f.resultado;
+    const resultado = partes.avisos.get(f) ?? previo;
+    if (estado !== f.estado || JSON.stringify(errores) !== JSON.stringify(f.errores) || resultado !== f.resultado || forzar.has(f.id)) {
+      cambiadas.push({ ...f, errores, estado, resultado });
     }
   }
   return cambiadas;
+}
+
+/** Así empieza el aviso de una fila que es parte de un pallet unido: se rehace en cada revisión. */
+export const AVISO_PARTES = 'Parte del pallet ';
+
+export type PalletUnido<T> = { filas: T[]; i: FilaTrasladoInterpretada; linea: LineaTraslado };
+
+/**
+ * Las filas sin error que caen en el mismo pallet del sistema (partes de
+ * varias fechas, Dany 27/12) se juntan en una línea con la suma. Tienen que
+ * ir en el mismo viaje y la suma tiene que caber en el origen; si no, todas
+ * las partes quedan con el error.
+ */
+export function unirPartesDelPallet<T extends { fila: number; datos: Record<string, string> }>(
+  items: { f: T; i: FilaTrasladoInterpretada }[], ctx: ContextoImportTraslado,
+) {
+  const nombre = (id: number) => ctx.bodegas.find((b) => b.id === id)?.nombre ?? 'esa bodega';
+  const viaje = (i: FilaTrasladoInterpretada) => `${i.destino_id}-${i.fecha}-${(i.guia ?? '').toUpperCase()}`;
+  const grupos = new Map<string, { f: T; i: FilaTrasladoInterpretada }[]>();
+  for (const x of items) {
+    if (x.i.errores.length || !x.i.linea) continue;
+    const k = `${x.i.linea.lote_id}-${x.i.origen_id}`;
+    grupos.set(k, [...(grupos.get(k) ?? []), x]);
+  }
+  const unidos: PalletUnido<T>[] = [];
+  const errores = new Map<T, ErrorColumna[]>();
+  const avisos = new Map<T, string>();
+  for (const g of grupos.values()) {
+    g.sort((a, b) => a.f.fila - b.f.fila);
+    const base = g[0];
+    const s = ctx.stock.get(`${base.i.linea!.lote_id}-${base.i.origen_id}`);
+    const real = s?.codigo_pallet ?? 'el mismo pallet';
+    if (g.length === 1) {
+      if (ctx.alias.has(normalizarCodigo(base.f.datos.codigo_pallet ?? ''))) {
+        avisos.set(base.f, `${AVISO_PARTES}${real}: así figura en el sistema (mismo número). Se traslada desde ese pallet.`);
+      }
+      unidos.push({ filas: [base.f], i: base.i, linea: base.i.linea! });
+      continue;
+    }
+    const filasTxt = g.map((x) => x.f.fila).join(' y ');
+    if (g.some((x) => viaje(x.i) !== viaje(base.i))) {
+      for (const x of g) {
+        errores.set(x.f, [{ columna: 'codigo_pallet', mensaje:
+          `Las filas ${filasTxt} son partes del pallet ${real} (en el sistema es uno solo) y van con distinta fecha, guía o destino: póngales el mismo viaje.` }]);
+      }
+      continue;
+    }
+    const linea: LineaTraslado = {
+      lote_id: base.i.linea!.lote_id,
+      bultos: g.reduce((t, x) => t + x.i.linea!.bultos, 0),
+      peso_kg: Math.round(g.reduce((t, x) => t + x.i.linea!.peso_kg, 0) * 1000) / 1000,
+    };
+    const p = problemaLinea(linea, base.i.origen_id, ctx, nombre(base.i.origen_id), { yaHecho: true });
+    if (p) {
+      const columna = p.campo === 'pallet' ? 'codigo_pallet' : p.campo;
+      for (const x of g) {
+        errores.set(x.f, [{ columna, mensaje: `Las filas ${filasTxt} son partes del pallet ${real} y juntas suman ${linea.bultos} bultos · ${kg1(linea.peso_kg)} kg. ${p.mensaje}` +
+          (s ? ` En ${nombre(base.i.origen_id)}: ${s.fisico_bultos} bultos · ${kg1(s.fisico_kg)} kg.` : '') }]);
+      }
+      continue;
+    }
+    const entero = s && linea.bultos === s.fisico_bultos ? ' (el pallet entero)' : '';
+    for (const x of g) {
+      avisos.set(x.f, `${AVISO_PARTES}${real}: en el sistema es uno solo. Las filas ${filasTxt} se trasladan juntas, ${linea.bultos} bultos · ${kg1(linea.peso_kg)} kg${entero}.`);
+    }
+    unidos.push({ filas: g.map((x) => x.f), i: base.i, linea });
+  }
+  return { unidos, errores, avisos };
 }
 
 export async function revisarImportacionTraslados(supabase: ClienteBase, importacionId: number, forzar: Set<number> = new Set()) {

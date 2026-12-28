@@ -33,7 +33,7 @@ import { PUEDEN_SOLICITAR, problemaLinea, type LineaTraslado } from '../registro
 import { COLUMNAS_TRASLADO, HOJA_TRASLADOS } from './columnas';
 import {
   cargarContextoImport, interpretarFilaTraslado, revisarConjuntoTraslados, revisarImportacionTraslados,
-  type FilaGuardadaT,
+  unirPartesDelPallet, type FilaGuardadaT,
 } from './revision';
 
 export type Resultado = { ok: true; id: number; mensaje: string } | FalloCarga;
@@ -88,7 +88,7 @@ export async function subirImportacionTraslados(formulario: FormData): Promise<R
   const revisadas = new Map(revisarConjuntoTraslados(borrador, ctx).map((f) => [f.id, f]));
   const { error: errFilas } = await supabase.from('importaciones_excel_filas').insert(borrador.map((f) => {
     const r = revisadas.get(f.id) ?? f;
-    return { importacion_id: r.importacion_id, fila: r.fila, datos: r.datos, errores: r.errores, estado: r.estado };
+    return { importacion_id: r.importacion_id, fila: r.fila, datos: r.datos, errores: r.errores, estado: r.estado, resultado: r.resultado };
   }));
   if (errFilas) {
     await supabase.from('importaciones_excel').delete().eq('id', imp.id);
@@ -236,28 +236,30 @@ export async function validarYRegistrarTraslados(importacionId: number): Promise
   const ctx = await cargarContextoImport(supabase, filas.map((f) => f.datos.codigo_pallet ?? ''));
   type Grupo = {
     origen: number; destino: number; fecha: string; guia: string | null; obs: Set<string>;
-    filas: { f: FilaGuardadaT; l: LineaTraslado }[];
+    filas: { filas: FilaGuardadaT[]; l: LineaTraslado }[];
   };
   const grupos = new Map<string, Grupo>();
   const cambios: { id: number; cambio: Record<string, unknown> }[] = [];
-  const usados = new Set<number>();
+  const conError = (f: FilaGuardadaT, errores: unknown) => cambios.push({ id: f.id, cambio: {
+    estado: 'con_error', errores, resultado: 'Al registrar ya no cumplía las reglas: corríjala.',
+  } });
+  const buenasFilas: { f: FilaGuardadaT; i: ReturnType<typeof interpretarFilaTraslado> }[] = [];
   for (const f of filas) {
     const i = interpretarFilaTraslado(f.datos, ctx);
-    if (i.errores.length || !i.linea || !i.fecha || usados.has(i.linea.lote_id)) {
-      cambios.push({ id: f.id, cambio: {
-        estado: 'con_error',
-        errores: i.errores.length ? i.errores : [{ columna: 'codigo_pallet', mensaje: 'El pallet se repite en el archivo.' }],
-        resultado: 'Al registrar ya no cumplía las reglas: corríjala.',
-      } });
-      continue;
-    }
-    usados.add(i.linea.lote_id);
+    if (i.errores.length || !i.linea || !i.fecha) conError(f, i.errores.length ? i.errores : [{ columna: 'fecha', mensaje: 'Falta la fecha de traslado.' }]);
+    else buenasFilas.push({ f, i });
+  }
+  //  Las partes de un mismo pallet (Dany 27/12) van como una sola línea.
+  const partes = unirPartesDelPallet(buenasFilas, ctx);
+  for (const [f, errores] of partes.errores) conError(f, errores);
+  for (const u of partes.unidos) {
+    const i = u.i;
     //  Un viaje: mismo origen, destino, fecha y guía.
     const clave = `${i.origen_id}-${i.destino_id}-${i.fecha}-${(i.guia ?? '').toUpperCase()}`;
-    if (!grupos.has(clave)) grupos.set(clave, { origen: i.origen_id, destino: i.destino_id, fecha: i.fecha, guia: i.guia, obs: new Set(), filas: [] });
+    if (!grupos.has(clave)) grupos.set(clave, { origen: i.origen_id, destino: i.destino_id, fecha: i.fecha!, guia: i.guia, obs: new Set(), filas: [] });
     const g = grupos.get(clave)!;
-    if (i.observaciones) g.obs.add(i.observaciones);
-    g.filas.push({ f, l: i.linea });
+    for (const x of buenasFilas) if (u.filas.includes(x.f) && x.i.observaciones) g.obs.add(x.i.observaciones);
+    g.filas.push({ filas: u.filas, l: u.linea });
   }
 
   const nombre = (id: number) => ctx.bodegas.find((b) => b.id === id)?.nombre ?? '';
@@ -269,21 +271,27 @@ export async function validarYRegistrarTraslados(importacionId: number): Promise
     for (const x of g.filas) {
       const p = problemaLinea(x.l, g.origen, ctx, nombre(g.origen), { yaHecho: true });
       if (p) {
-        fallidas++; procesadas++;
-        cambios.push({ id: x.f.id, cambio: { estado: 'con_error', errores: [{ columna: 'codigo_pallet', mensaje: p.mensaje }] } });
+        fallidas += x.filas.length; procesadas += x.filas.length;
+        for (const f of x.filas) cambios.push({ id: f.id, cambio: { estado: 'con_error', errores: [{ columna: 'codigo_pallet', mensaje: p.mensaje }] } });
       } else buenas.push(x);
     }
     if (!buenas.length) continue;
 
     /* Se «toman» las filas antes de registrar: si dos personas pulsan a la
-       vez, cada fila va en un solo traslado. */
+       vez, cada fila va en un solo traslado. Un pallet en partes va solo si
+       se tomaron todas. */
     const { data: tomadas } = await supabase.from('importaciones_excel_filas')
       .update({ estado: 'procesando', actualizado_en: new Date().toISOString() })
-      .in('id', buenas.map((x) => x.f.id)).eq('estado', 'valida').select('id');
+      .in('id', buenas.flatMap((x) => x.filas.map((f) => f.id))).eq('estado', 'valida').select('id');
     const tomadasId = new Set((tomadas ?? []).map((t) => Number(t.id)));
-    const van = buenas.filter((x) => tomadasId.has(x.f.id));
+    const van = buenas.filter((x) => x.filas.every((f) => tomadasId.has(f.id)));
+    const sueltas = buenas.filter((x) => !van.includes(x)).flatMap((x) => x.filas).filter((f) => tomadasId.has(f.id));
+    if (sueltas.length) {
+      await supabase.from('importaciones_excel_filas').update({ estado: 'valida' }).in('id', sueltas.map((f) => f.id)).eq('estado', 'procesando');
+    }
     if (!van.length) continue;
-    procesadas += van.length;
+    const idsVan = van.flatMap((x) => x.filas.map((f) => f.id));
+    procesadas += idsVan.length;
 
     const { data: hecho, error } = await supabase.rpc('traslado_registrar_hecho', {
       p_origen: g.origen,
@@ -293,18 +301,18 @@ export async function validarYRegistrarTraslados(importacionId: number): Promise
       p_observaciones: [...g.obs].join(' · ').slice(0, 300) || `Importado de «${imp.archivo}»`,
       p_lineas: van.map((x) => ({ lote_id: x.l.lote_id, bultos: Math.round(x.l.bultos), peso_kg: x.l.peso_kg })),
       p_importacion_id: importacionId,
-      p_filas: van.map((x) => x.f.id),
+      p_filas: idsVan,
     });
     const fila0 = (Array.isArray(hecho) ? hecho[0] : hecho) as { id_traslado?: number; numero_traslado?: string } | null;
     if (error || !fila0?.id_traslado) {
       //  No se registró nada de este traslado: sus filas dicen por qué.
       const motivo = traducirErrorBase(error, { que: 'registrar el traslado', quien: PUEDEN_VALIDAR_IMPORTACION });
-      fallidas += van.length;
-      for (const x of van) cambios.push({ id: x.f.id, cambio: { estado: 'fallida', resultado: `No se registró: ${motivo}` } });
+      fallidas += idsVan.length;
+      for (const id of idsVan) cambios.push({ id, cambio: { estado: 'fallida', resultado: `No se registró: ${motivo}` } });
       continue;
     }
     //  Las filas ya quedaron «registrada» en la misma operación de la base.
-    registradas += van.length;
+    registradas += idsVan.length;
     creados.push(String(fila0.numero_traslado));
     revalidatePath(`/almacenes/traslados/${fila0.id_traslado}`);
   }
