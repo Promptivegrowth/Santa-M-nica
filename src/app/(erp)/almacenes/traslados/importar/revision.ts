@@ -95,6 +95,8 @@ export type FilaTrasladoInterpretada = {
   observaciones: string | null;
   linea: LineaTraslado | null;
   errores: ErrorColumna[];
+  /** Lo que se interpretó distinto de lo escrito (va en verde en la fila). */
+  aviso: string | null;
 };
 
 const kg1 = (n: number) => n.toLocaleString('es-PE', { maximumFractionDigits: 1 });
@@ -134,6 +136,7 @@ export function interpretarFilaTraslado(v: Record<string, string>, ctx: Contexto
   /* ---- El pallet ---- */
   const codigo = normalizarCodigo(v.codigo_pallet ?? '');
   let linea: LineaTraslado | null = null;
+  let aviso: string | null = null;
   if (!codigo) mal('codigo_pallet', 'Falta el código de pallet.');
   else {
     const ids = ctx.lotes.get(codigo) ?? [];
@@ -171,6 +174,14 @@ export function interpretarFilaTraslado(v: Record<string, string>, ctx: Contexto
         } else if (!v.bultos?.trim() && v.kilos?.trim() && !Number.isNaN(kilos)) {
           bultos = Math.max(1, Math.round(kilos / (porBulto || 1)));
         }
+        /* Dany 30/12 · Su Excel saca los bultos de kilos ÷ kg por bulto, y un
+           pallet con un saco a medias da 56.5: si los kilos son los del pallet
+           entero en el origen, va entero, con sus bultos del sistema. */
+        if (!Number.isNaN(bultos) && !Number.isInteger(bultos) && !Number.isNaN(kilos) && Math.abs(kilos - s.fisico_kg) < 0.5) {
+          aviso = `${AVISO_ENTERO}${kg1(s.fisico_kg)} kg = el pallet entero en ${nombre(origen)}, que en el sistema son ${dispB} bultos (no ${v.bultos}).`;
+          bultos = dispB;
+          kilos = s.fisico_kg;
+        }
         //  No pudo trasladarse antes de existir.
         const fp = ctx.produccion.get(s.lote_id);
         if (fecha && fp && fecha < fp) {
@@ -188,7 +199,7 @@ export function interpretarFilaTraslado(v: Record<string, string>, ctx: Contexto
     }
   }
 
-  return { origen_id: origen, destino_id: destino, fecha, guia: guia || null, observaciones: v.observaciones?.trim() || null, linea, errores };
+  return { origen_id: origen, destino_id: destino, fecha, guia: guia || null, observaciones: v.observaciones?.trim() || null, linea, errores, aviso };
 }
 
 export type FilaGuardadaT = {
@@ -197,18 +208,24 @@ export type FilaGuardadaT = {
 };
 
 export function revisarConjuntoTraslados(filas: FilaGuardadaT[], ctx: ContextoImportTraslado, forzar: Set<number> = new Set()) {
+  /* La misma fila copiada dos veces (mismo pallet, viaje y cantidad) es un
+     error de copia. El mismo código con otra cantidad u otra guía, no: un
+     pallet a granel del inventario inicial (RT H05 26 001 = 665 bultos) sale
+     en varias guías (Dany 30/12); unirPartesDelPallet cuida que la suma quepa. */
+  const copia = (d: Record<string, string>) => [d.codigo_pallet, d.origen, d.destino, d.fecha, d.guia, d.bultos, d.kilos]
+    .map((x) => normalizarTexto(String(x ?? ''))).join('|');
   const primera = new Map<string, number>();
   for (const f of [...filas].filter((x) => x.estado !== 'descartada' && x.estado !== 'fallida').sort((a, b) => a.fila - b.fila)) {
     const c = normalizarCodigo(f.datos.codigo_pallet ?? '');
-    if (c && !primera.has(c)) primera.set(c, f.fila);
+    if (c && !primera.has(copia(f.datos))) primera.set(copia(f.datos), f.fila);
   }
   const revisar = filas.filter((f) => ['valida', 'con_error'].includes(f.estado) || forzar.has(f.id));
   const items = revisar.map((f) => {
     const i = interpretarFilaTraslado(f.datos, ctx);
     const c = normalizarCodigo(f.datos.codigo_pallet ?? '');
-    const pri = primera.get(c);
+    const pri = primera.get(copia(f.datos));
     if (c && pri !== undefined && pri !== f.fila && !i.errores.some((e) => e.columna === 'codigo_pallet')) {
-      i.errores.unshift({ columna: 'codigo_pallet', mensaje: `El pallet ${c} ya aparece en la fila ${pri} de este archivo: cada pallet va una sola vez.` });
+      i.errores.unshift({ columna: 'codigo_pallet', mensaje: `La fila ${pri} de este archivo ya trae el pallet ${c} con la misma cantidad, guía y fecha: está repetida.` });
     }
     return { f, i };
   });
@@ -217,8 +234,9 @@ export function revisarConjuntoTraslados(filas: FilaGuardadaT[], ctx: ContextoIm
   for (const { f, i } of items) {
     const errores = partes.errores.get(f) ?? i.errores;
     const estado: EstadoFila = errores.length ? 'con_error' : 'valida';
-    const previo = forzar.has(f.id) || f.resultado?.startsWith(AVISO_PARTES) ? null : f.resultado;
-    const resultado = partes.avisos.get(f) ?? previo;
+    const previo = forzar.has(f.id) || AVISOS_REVISION.some((a) => f.resultado?.startsWith(a)) ? null : f.resultado;
+    const aviso = [partes.avisos.get(f), errores.length ? null : i.aviso].filter(Boolean).join(' ');
+    const resultado = aviso || previo;
     if (estado !== f.estado || JSON.stringify(errores) !== JSON.stringify(f.errores) || resultado !== f.resultado || forzar.has(f.id)) {
       cambiadas.push({ ...f, errores, estado, resultado });
     }
@@ -228,14 +246,20 @@ export function revisarConjuntoTraslados(filas: FilaGuardadaT[], ctx: ContextoIm
 
 /** Así empieza el aviso de una fila que es parte de un pallet unido: se rehace en cada revisión. */
 export const AVISO_PARTES = 'Parte del pallet ';
+/** Aviso de un pallet que sale en varios viajes del mismo archivo. */
+export const AVISO_VIAJES = 'Mismo pallet en varios viajes: ';
+/** Aviso de bultos con decimales que eran el pallet entero. */
+export const AVISO_ENTERO = 'Va entero: ';
+const AVISOS_REVISION = [AVISO_PARTES, AVISO_VIAJES, AVISO_ENTERO];
 
 export type PalletUnido<T> = { filas: T[]; i: FilaTrasladoInterpretada; linea: LineaTraslado };
 
 /**
  * Las filas sin error que caen en el mismo pallet del sistema (partes de
- * varias fechas, Dany 27/12) se juntan en una línea con la suma. Tienen que
- * ir en el mismo viaje y la suma tiene que caber en el origen; si no, todas
- * las partes quedan con el error.
+ * varias fechas, Dany 27/12) se juntan en una línea con la suma si van en el
+ * mismo viaje. En viajes distintos (otra guía, Dany 30/12) cada viaje lleva
+ * su línea, y lo que suman todos tiene que caber en el origen; si no, todas
+ * las filas del pallet quedan con el error.
  */
 export function unirPartesDelPallet<T extends { fila: number; datos: Record<string, string> }>(
   items: { f: T; i: FilaTrasladoInterpretada }[], ctx: ContextoImportTraslado,
@@ -245,7 +269,7 @@ export function unirPartesDelPallet<T extends { fila: number; datos: Record<stri
   const grupos = new Map<string, { f: T; i: FilaTrasladoInterpretada }[]>();
   for (const x of items) {
     if (x.i.errores.length || !x.i.linea) continue;
-    const k = `${x.i.linea.lote_id}-${x.i.origen_id}`;
+    const k = `${x.i.linea.lote_id}-${x.i.origen_id}|${viaje(x.i)}`;
     grupos.set(k, [...(grupos.get(k) ?? []), x]);
   }
   const unidos: PalletUnido<T>[] = [];
@@ -264,13 +288,6 @@ export function unirPartesDelPallet<T extends { fila: number; datos: Record<stri
       continue;
     }
     const filasTxt = g.map((x) => x.f.fila).join(' y ');
-    if (g.some((x) => viaje(x.i) !== viaje(base.i))) {
-      for (const x of g) {
-        errores.set(x.f, [{ columna: 'codigo_pallet', mensaje:
-          `Las filas ${filasTxt} son partes del pallet ${real} (en el sistema es uno solo) y van con distinta fecha, guía o destino: póngales el mismo viaje.` }]);
-      }
-      continue;
-    }
     const linea: LineaTraslado = {
       lote_id: base.i.linea!.lote_id,
       bultos: g.reduce((t, x) => t + x.i.linea!.bultos, 0),
@@ -290,6 +307,42 @@ export function unirPartesDelPallet<T extends { fila: number; datos: Record<stri
       avisos.set(x.f, `${AVISO_PARTES}${real}: en el sistema es uno solo. Las filas ${filasTxt} se trasladan juntas, ${linea.bultos} bultos · ${kg1(linea.peso_kg)} kg${entero}.`);
     }
     unidos.push({ filas: g.map((x) => x.f), i: base.i, linea });
+  }
+
+  //  El mismo pallet en varios viajes: entre todos no puede salir más de lo que hay.
+  const porPallet = new Map<string, PalletUnido<T>[]>();
+  for (const u of unidos) {
+    const k = `${u.linea.lote_id}-${u.i.origen_id}`;
+    porPallet.set(k, [...(porPallet.get(k) ?? []), u]);
+  }
+  for (const vs of porPallet.values()) {
+    if (vs.length < 2) continue;
+    const origen = vs[0].i.origen_id;
+    const s = ctx.stock.get(`${vs[0].linea.lote_id}-${origen}`);
+    const real = s?.codigo_pallet ?? 'el mismo pallet';
+    const filas = vs.flatMap((u) => u.filas).sort((a, b) => a.fila - b.fila);
+    const filasTxt = filas.map((f) => f.fila).join(', ');
+    const total: LineaTraslado = {
+      lote_id: vs[0].linea.lote_id,
+      bultos: vs.reduce((t, u) => t + u.linea.bultos, 0),
+      peso_kg: Math.round(vs.reduce((t, u) => t + u.linea.peso_kg, 0) * 1000) / 1000,
+    };
+    const p = problemaLinea(total, origen, ctx, nombre(origen), { yaHecho: true });
+    if (p) {
+      const columna = p.campo === 'pallet' ? 'codigo_pallet' : p.campo;
+      for (const f of filas) {
+        errores.set(f, [{ columna, mensaje: `El pallet ${real} sale en ${vs.length} viajes de este archivo (filas ${filasTxt}) y entre todos suman ${total.bultos} bultos · ${kg1(total.peso_kg)} kg. ${p.mensaje}` +
+          (s ? ` En ${nombre(origen)}: ${s.fisico_bultos} bultos · ${kg1(s.fisico_kg)} kg.` : '') }]);
+        avisos.delete(f);
+      }
+      unidos.splice(0, unidos.length, ...unidos.filter((u) => !vs.includes(u)));
+      continue;
+    }
+    for (const f of filas) {
+      const antes = avisos.get(f);
+      avisos.set(f, `${AVISO_VIAJES}${real} sale en ${vs.length} viajes de este archivo (filas ${filasTxt}), en total ${total.bultos} bultos · ${kg1(total.peso_kg)} kg` +
+        (s ? ` de los ${s.fisico_bultos} bultos que hay en ${nombre(origen)}.` : '.') + (antes ? ` ${antes}` : ''));
+    }
   }
   return { unidos, errores, avisos };
 }
